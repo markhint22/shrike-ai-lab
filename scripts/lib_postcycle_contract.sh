@@ -94,7 +94,13 @@ ovn_pcc_trigger(){  # BEFORE AFTER
   local b="$1" a="$2" f
   f="$(git diff --name-only "$b" "$a" 2>/dev/null | grep -E "$OVN_PCC_PATH_ERE" | head -1)"
   [ -n "$f" ] && { printf 'path:%s' "$f"; return 0; }
-  f="$(git diff -U0 "$b" "$a" -- '*.py' 2>/dev/null | grep -E "$OVN_PCC_ADDED_ERE" | head -1 | cut -c1-80)"
+  # q-stage-quality (2026-11-28): the `tags=[` / include_router / APIRouter( triggers look at NON-TEST python only: 6 shrike-notify rows triggered on test lines like
+  # `msg = _Msg(tags=["tag1"...)` (a message model's tags kwarg, not a route tag). OVN_PCC_TRIGGER_NOTEST=off restores the old scan of every *.py.
+  if [ "${OVN_PCC_TRIGGER_NOTEST:-on}" != off ]; then
+    f="$(git diff -U0 "$b" "$a" -- '*.py' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/__tests__/**' ':(exclude,glob)**/test_*.py' ':(exclude,glob)**/*_test.py' ':(exclude,glob)**/conftest.py' ':(exclude,glob)tests/**' ':(exclude,glob)test_*.py' 2>/dev/null | grep -E "$OVN_PCC_ADDED_ERE" | head -1 | cut -c1-80)"
+  else
+    f="$(git diff -U0 "$b" "$a" -- '*.py' 2>/dev/null | grep -E "$OVN_PCC_ADDED_ERE" | head -1 | cut -c1-80)"
+  fi
   [ -n "$f" ] && { printf 'added:%s' "$f"; return 0; }
   return 1
 }
@@ -171,12 +177,13 @@ ovn_postcycle_contract(){  # BEFORE AFTER TASK_LOG ITEM_ID
   if [ "$rc1" -eq 0 ]; then OVN_PCC_STATUS="pass"; _pcc_row pass "" "" "trigger=$why"; return 0; fi
   if [ -z "$f1" ]; then OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "" "" "rc=$rc1 no failing id (timeout/import error) trigger=$why"; return 0; fi
   # baseline: the same tests at BEFORE_SHA
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ovn-pcc.XXXXXX" 2>/dev/null)" || { OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "" "" "no scratch dir"; return 0; }
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ovn-pcc.XXXXXX" 2>/dev/null)" || tmp=""
+  if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "" "" "no scratch dir"; return 0; fi
   if ! { git archive "$b" -- "$PCC_DIR" $([ -d docs ] && echo docs) 2>/dev/null | tar -x -C "$tmp" 2>/dev/null; }; then
-    rm -rf "$tmp"; OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "$(_pcc_join "$f1")" "" "baseline archive failed"; return 0
+    rm -rf "${tmp:?}"; OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "$(_pcc_join "$f1")" "" "baseline archive failed"; return 0
   fi
   f0="$(_pcc_tests "$tmp")"; base_rc="$(_pcc_rc "$f0")"; f0="$(_pcc_ids "$f0")"
-  rm -rf "$tmp"
+  rm -rf "${tmp:?}"
   # a baseline that could not run at all (timeout / interpreter error: no failing id, rc not 0/5) proves nothing: never blame the cycle on it
   if [ -z "$f0" ]; then case "$base_rc" in 0|5) ;; *) OVN_PCC_STATUS="unrunnable"; _pcc_row unrunnable "$(_pcc_join "$f1")" "" "baseline rc=$base_rc without a failing id"; return 0;; esac; fi
   new1="$(_pcc_ids_minus "$f1" "$f0")"; inh="$(_pcc_ids_minus "$f1" "$new1")"

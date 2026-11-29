@@ -58,6 +58,13 @@ d="$SB/m_real"; mkdir -p "$d"
 sed 's|safe_rm_rf "\$HOME" \|\| exit 1; mkdir -p "\$HOME";|rm -rf "$HOME"; mkdir -p "$HOME";|' "$HERE/test_pause_guard.sh" > "$d/test_pause_guard.sh"
 t "B10 the scratch copy really differs from the fixed test" bash -c "! cmp -s '$d/test_pause_guard.sh' '$HERE/test_pause_guard.sh'"
 "$PY" -I "$LINT" "$d" >/dev/null 2>&1; t "B11 mutant: test_pause_guard.sh with the original rm -rf \"\$HOME\" fails the lint" test "$?" = 1
+# 2026-11-28 (box suite red since 11-28 02:51): lib_postcycle_contract.sh shipped `tmp="$(mktemp -d ..)" || { ...; return 0; }` + rm -rf "$tmp" (R7 + R1). Old content must fail, the fixed form must pass.
+t "B12 mutant: the old lib_postcycle_contract mktemp-with-block-return + rm -rf \"\$tmp\" is caught" test "$(mut m12 'f(){ tmp="$(mktemp -d "${TMPDIR:-/tmp}/p.XXXXXX" 2>/dev/null)" || { echo no; return 0; }
+  rm -rf "$tmp"; }')" = 1
+t "B13 the fixed form (|| tmp=\"\"; -z/-d check; rm -rf \"\${tmp:?}\") passes" test "$(mut m13 'f(){ tmp="$(mktemp -d "${TMPDIR:-/tmp}/p.XXXXXX" 2>/dev/null)" || tmp=""
+  if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then return 0; fi
+  rm -rf "${tmp:?}"; }')" = 0
+t "B14 the real lib_postcycle_contract.sh is clean" "$PY" -I "$LINT" "$QROOT/scripts/lib_postcycle_contract.sh"
 d="$SB/m_real2"; mkdir -p "$d"; cp "$HERE/test_pause_guard.sh" "$d/"; "$PY" -I "$LINT" "$d" >/dev/null 2>&1; t "B12 the fixed test_pause_guard.sh passes it" test "$?" = 0
 
 echo "== F: v1 bypasses - every sample must now be FLAGGED by the tokenising lint (one scratch file each)"

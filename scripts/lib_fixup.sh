@@ -1288,7 +1288,7 @@ ovn_empty_test_files_added() {
     esac
     sz="$(git cat-file -s "$to:$f" 2>/dev/null)" || continue
     [ "$sz" = 0 ] && echo "$f"
-  done < <(git diff --name-only --diff-filter=A "$from" "$to" 2>/dev/null)
+  done < <(git diff --name-only -z --diff-filter=A "$from" "$to" 2>/dev/null | tr '\0' '\n')   # -z: non-ASCII names are C-quoted otherwise and silently skipped
   return 0
 }
 

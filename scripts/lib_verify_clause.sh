@@ -685,6 +685,18 @@ shadow_check(){  # $1 = line number in $PROG, about to be credited. Sets $_LAST_
     if [ "$rc" -eq 5 ]; then _LAST_VERIFY_WHY="no tests collected"
     elif [ "$rc" -eq 0 ] && grep -aq 'no tests ran' <<< "$out"; then rc=1; _LAST_VERIFY_WHY="no tests collected"; tail_out="no-tests-ran $tail_out"; fi
   fi
+  # q-stage-quality (2026-11-28): `python3 -m unittest discover -s D -p F` exits 5 "Ran 0 tests" when F does not exist in D. Box rows 11-25..28: 68 xlite clauses (test_mission_summary 20,
+  # test_campaign_report 17, test_mission_svg 15, test_high_ground_check 12 ...) were that: the test file was created later (92fda490 / 2f1f9878), NOT a pytest-style-vs-unittest mismatch
+  # (every one of those files is unittest.TestCase and runs 5-18 tests once present), so a pytest rewrite would not have helped. Diagnostic only: names the real cause in the FAIL reason; the verdict is unchanged.
+  # OVN_VERIFY_UNITTEST_MISSING_WHY=off disables.
+  if [ "${OVN_VERIFY_UNITTEST_MISSING_WHY:-on}" != off ] && [ "$rc" -eq 5 ] && grep -aq 'Ran 0 tests' <<< "$out"; then
+    local _udir _upat
+    _udir="$(sed -nE 's/.*unittest[[:space:]]+discover.*[[:space:]]-s[[:space:]]+([^[:space:]]+).*/\1/p' <<< "$vcmd" | head -1)"
+    _upat="$(sed -nE 's/.*unittest[[:space:]]+discover.*[[:space:]]-p[[:space:]]+([^[:space:]*?]+).*/\1/p' <<< "$vcmd" | head -1)"
+    if [ -n "$_udir" ] && [ -n "$_upat" ] && [ ! -f "$_udir/$_upat" ]; then
+      _LAST_VERIFY_WHY="unittest target missing ($_udir/$_upat does not exist: discover matched nothing)"; tail_out="unittest-target-missing $tail_out"
+    fi
+  fi
   # B1: GUT prints "Could not find script" for a missing -gtest target, then runs the whole suite and exits 0 - the target is not there, so the clause did not pass
   if _verify_is_gut "$vcmd" && [ "${OVN_GUT_MISSING_TARGET:-fail}" != ignore ] && { grep -aq 'Could not find script' <<< "$out" || _verify_gut_gdir_missing "$vcmd"; }; then
     [ "$rc" -eq 0 ] && rc=1
@@ -720,6 +732,18 @@ shadow_check(){  # $1 = line number in $PROG, about to be credited. Sets $_LAST_
       rc=127; _LAST_VERIFY_RC=127; tail_out="GUT-not-imported $tail_out"
     elif grep -aEq 'Failed to load script|Parse Error' <<< "$out"; then
       tail_out="GUT-load-failed $tail_out"
+    fi
+  fi
+  # q-stage-quality (2026-11-28): a GUT clause that PASSED although an existing -gtest target holds NO `func test_` (xlite 56742381: a one-line `preload` file) verified nothing about that file.
+  # OVN_GUT_TRIVIAL_TARGET=off|shadow|enforce (default shadow): shadow logs a gut-target-trivial row to verify_defer_shadow.log, enforce makes the clause FAIL (GUT-target-trivial).
+  if [ "$rc" -eq 0 ] && _verify_is_gut "$vcmd" && [ "${OVN_GUT_TRIVIAL_TARGET:-shadow}" != off ] && [ -f "$_VC_DIR/ovn_verify_defer.py" ] && grep -aq -- '-gtest=' <<< "$vcmd"; then
+    local _gtv
+    _gtv="$(timeout 20 python3 "$_VC_DIR/ovn_verify_defer.py" trivial --tree "$PWD" --cmd "$vcmd" 2>/dev/null | head -1)"
+    if [ -n "$_gtv" ]; then
+      echo "$ts repo=$_REPO_LABEL line=$ln note=gut-target-trivial action=${OVN_GUT_TRIVIAL_TARGET:-shadow} targets=$_gtv cmd=$(printf '%s' "$vcmd" | head -c 160)" >> "$(dirname "$SHADOW_LOG")/verify_defer_shadow.log" 2>/dev/null
+      if [ "${OVN_GUT_TRIVIAL_TARGET:-shadow}" = enforce ]; then
+        rc=1; _LAST_VERIFY_WHY="GUT target $_gtv holds no test function (nothing was verified)"; tail_out="GUT-target-trivial $tail_out"
+      fi
     fi
   fi
   # GUT exits 0 on failing tests: the output summary / junit xml decide, not the exit code

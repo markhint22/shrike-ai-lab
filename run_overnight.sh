@@ -3186,7 +3186,12 @@ $(ovn_udiff_nudge_text)"
         if [ "$_RESIDUE_VERIFY" = "pass" ]; then
           echo "--- working-tree residue independently re-verified as PASSING - salvaging instead of discarding ---" >> "$task_log"
           git add -A; ovn_unstage_abs_symlinks "$PWD"
-          if git commit -q -m "chore(queue): salvage working-tree residue independently verified as passing (likely cut off by a timeout before its own commit)" 2>>"$task_log"; then
+          # q-stage-quality (2026-11-28): never salvage a 0-byte test file (TAA 4c96b8b9, billwatch 8aac6ec9); OVN_EMPTYTEST_COMMIT=shadow|off
+          _ovn_sv_dropped="$(declare -F ovn_drop_staged_empty_tests >/dev/null 2>&1 && ovn_drop_staged_empty_tests "$PWD" salvage 2>>"$task_log")"
+          [ -z "$_ovn_sv_dropped" ] || echo "--- salvage: dropped 0-byte test file(s) $(echo "$_ovn_sv_dropped" | tr '\n' ' ')---" >> "$task_log"
+          if git diff --cached --quiet 2>/dev/null; then
+            echo "--- salvage: nothing left to commit after dropping empty test file(s) - falling back to discard ---" >> "$task_log"
+          elif git commit -q -m "chore(queue): salvage working-tree residue independently verified as passing (likely cut off by a timeout before its own commit)" 2>>"$task_log"; then
             AFTER_SHA="$(git rev-parse HEAD)"
             _RESIDUE_SALVAGED=1
           else
@@ -3413,10 +3418,10 @@ $(ovn_udiff_nudge_text)"
       fi
       # EMPTY-TEST-FILE GUARD (q-mon-fixes 2026-11-23): a cycle that ADDS a 0-byte test file (billwatch 858e1492) lands nothing runnable and hides a missing test. SHADOW by default (logs
       # what it would do, never changes the cycle); OVN_EMPTYTEST_GUARD=on drops the files in one follow-up commit (`git rm`), off disables.
-      if [ "${OVN_EMPTYTEST_GUARD:-shadow}" != off ]; then
+      if [ "${OVN_EMPTYTEST_GUARD:-on}" != off ]; then
         _ovn_empty_t="$(ovn_empty_test_files_added "$BEFORE_SHA" "$AFTER_SHA")"
         if [ -n "$_ovn_empty_t" ]; then
-          if [ "${OVN_EMPTYTEST_GUARD:-shadow}" = on ]; then
+          if [ "${OVN_EMPTYTEST_GUARD:-on}" = on ]; then
             echo "--- EMPTY-TEST-FILE GUARD: dropping 0-byte added test file(s): $(echo "$_ovn_empty_t" | tr '\n' ' ') ---" >> "$task_log"
             _ovn_empty_paths=()
             while IFS= read -r _ef; do

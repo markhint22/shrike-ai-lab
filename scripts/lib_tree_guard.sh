@@ -37,6 +37,38 @@ ovn_unstage_abs_symlinks() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------------
+# EMPTY TEST FILES ON EVERY COMMIT PATH (package q-stage-quality, 2026-11-28)
+# TAA 4c96b8b9 / billwatch 8aac6ec9 ('salvage working-tree residue ... verified as passing') and xlite e49f3755 landed a 0-BYTE tests/test_*.py: the post-cycle EMPTY-TEST-FILE GUARD was shadow, and
+# the salvage commit and the stage runner's step/repair commits stage with `git add -A` outside it. 14-day replay over origin/overnight/feature of 7 clones: 11 commits added a 0-byte test file,
+# ALL 11 were filled by a later cycle (0 legitimate cases; __init__.py / conftest.py are never listed).
+#   ovn_is_test_shaped_path <path>            rc 0 for a test-file path (not __init__ / conftest / non-test)
+#   ovn_drop_staged_empty_tests <wt> [label]  after `git add -A`: every ADDED test-shaped file staged with size 0 is removed from index+tree (git rm -f) and listed on stdout.
+#       OVN_EMPTYTEST_COMMIT=on (default) drops, shadow only prints what it would drop (stdout empty, a '[shadow]' row on stderr), off disables. Always rc 0.
+# ---------------------------------------------------------------------------------------------------------------------------------
+ovn_is_test_shaped_path() {
+  case "$1" in
+    */test_*.py|test_*.py|*_test.py|*.test.ts|*.test.tsx|*.test.js|*.test.jsx|*.spec.ts|*.spec.tsx|*.spec.js|*_test.go|*Test.java|*Tests.swift|test_*.gd|*/test_*.gd) return 0;;
+  esac
+  return 1
+}
+ovn_drop_staged_empty_tests() {
+  local wt="${1:-.}" label="${2:-commit}" mode="${OVN_EMPTYTEST_COMMIT:-on}" f sz
+  [ "$mode" = off ] && return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    ovn_is_test_shaped_path "$f" || continue
+    sz="$(git -C "$wt" cat-file -s ":$f" 2>/dev/null)" || continue
+    [ "$sz" = 0 ] || continue
+    if [ "$mode" = shadow ]; then
+      echo "[shadow] $label: would drop 0-byte test file $f" >&2
+    else
+      git -C "$wt" rm -q -f -- "$f" >/dev/null 2>&1 && echo "$f"
+    fi
+  done < <(git -C "$wt" diff --cached --name-only -z --diff-filter=A 2>/dev/null | tr '\0' '\n')   # -z: a non-ASCII name is otherwise C-quoted ("tests/test_\303\274.py") and cat-file never finds it (fail-open)
+  return 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------
 # DIRTY TRACKED LOCKFILES (2026-10-13, night review iptv F9)
 # iptv_apps 09:31Z: 'auto-credit: REFUSED - working tree/index differ from AFTER ... (iptv-web/package-lock.json)', then 'push rejected; rebasing ...' and 'error: cannot pull
 # with rebase: You have unstaged changes.' - a verified 3492-test cycle was discarded because some step (the npm part of the verify, or aider) re-wrote a tracked lockfile and left the

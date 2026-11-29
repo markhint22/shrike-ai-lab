@@ -47,7 +47,7 @@ mk; ( cd "$R" && ovn_hto(){ shift 2; echo; }; task_log="$T/task.log"; : > "$task
 ok "13: an EMPTY dedupe answer (timeout/crash) stages and commits nothing" '[ "$R13" = 0 ] && git -C "$R" diff --cached --quiet'
 
 echo "== gate wiring (shadow default)"
-ok "14: run_overnight.sh carries the shadow EMPTY-TEST-FILE GUARD" 'grep -q "OVN_EMPTYTEST_GUARD:-shadow" "$RO"'
+ok "14: run_overnight.sh carries the enforced EMPTY-TEST-FILE GUARD" 'grep -q "OVN_EMPTYTEST_GUARD:-on" "$RO"'
 ok "15: syntax" 'bash -n "$RO" && bash -n "$Q/scripts/lib_fixup.sh"'
 
 echo "== MUTATION: old bare-commit behaviour must fail cases 8/12"

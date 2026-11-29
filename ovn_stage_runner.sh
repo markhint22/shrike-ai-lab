@@ -102,7 +102,7 @@ command -v ovn_bug_escalate >/dev/null 2>&1 || ovn_is_manual_bug_text() { return
 # Falls back to serial if the lib is missing.
 source scripts/lib_pytest_parallel.sh 2>/dev/null || ovn_pytest_par_args(){ :; }
 # shellcheck source=scripts/lib_tree_guard.sh
-source scripts/lib_tree_guard.sh 2>/dev/null || ovn_unstage_abs_symlinks(){ :; }
+source scripts/lib_tree_guard.sh 2>/dev/null || { ovn_unstage_abs_symlinks(){ :; }; ovn_drop_staged_empty_tests(){ :; }; }
 # 2026-11-11 (q-infra-gates): gradle host-infra classification + one retry after ./gradlew --stop. Lib absent = the old single run.
 source scripts/lib_gradle_infra.sh 2>/dev/null || { OVN_GRADLE_INFRA_RED=0; ovn_gradle_run(){ ( cd "$1" && export ANDROID_HOME="$HOME/android-sdk" && [ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties && timeout "${3:-900}" ./gradlew test --console=plain ) > "$2" 2>&1; }; ovn_gradle_infra_alert(){ :; }; }
 # 2026-11-12 (q-verify-speed): scope the full_verify gradle run to native-touching diffs. Lib absent => always run gradle (the old behaviour).
@@ -1513,7 +1513,7 @@ Make the minimal change to the named .gd file(s), valid Godot 4 that parses clea
     if [ "$rc" -eq 0 ]; then
       say "  step $idx PASS (att $att, ${dur}s, ${dstat:-nostat}): ${desc:0:55}"
       STAGE_STEP_TEXT="${STAGE_STEP_TEXT:-}${desc//$'\n'/ }"$'\t'"${verify//$'\n'/ }"$'\n'   # iptv F2: the tests a LANDED step promised are checked in the final tree (stage_named_tests_check)
-      git -C "$wt" add -A && ovn_unstage_abs_symlinks "$wt" && git -C "$wt" -c user.email=22970726+markhint22@users.noreply.github.com -c user.name=shrike-fleet commit -q -m "feat($repo): staged step $idx — ${desc:0:60}" 2>/dev/null
+      git -C "$wt" add -A && ovn_unstage_abs_symlinks "$wt" && { ovn_drop_staged_empty_tests "$wt" stage-step >/dev/null 2>&1; true; } && git -C "$wt" -c user.email=22970726+markhint22@users.noreply.github.com -c user.name=shrike-fleet commit -q -m "feat($repo): staged step $idx — ${desc:0:60}" 2>/dev/null
       # q-contract: contract/route-tag artifact tests on the step's final commit (shadow = measure only; enforce + listed repo = a new red the regen cannot fix refuses the step)
       if stage_postcycle_contract "$base"; then return 0; fi
       say "  step $idx REJECTED (postcycle contract): the step turned the OpenAPI contract/route-tag tests red"; fa="postcycle-contract"; excerpt="postcycle contract"
@@ -2122,7 +2122,7 @@ $reason"
           continue
         fi
         VERIFIED=1; passed="$NSTEPS"
-        git -C "$wt" add -A && ovn_unstage_abs_symlinks "$wt" && git -C "$wt" -c user.email=22970726+markhint22@users.noreply.github.com -c user.name=shrike-fleet commit -q -m "fix($repo): repair staged item to pass verification (round $_rr)" 2>/dev/null
+        git -C "$wt" add -A && ovn_unstage_abs_symlinks "$wt" && { ovn_drop_staged_empty_tests "$wt" stage-repair >/dev/null 2>&1; true; } && git -C "$wt" -c user.email=22970726+markhint22@users.noreply.github.com -c user.name=shrike-fleet commit -q -m "fix($repo): repair staged item to pass verification (round $_rr)" 2>/dev/null
         say "REPAIR PASSED (round $_rr) — verified after fixing the flagged failure"
       fi
     done
