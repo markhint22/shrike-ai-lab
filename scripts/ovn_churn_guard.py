@@ -68,6 +68,15 @@ REPOS = os.environ.get("OVN_REPOS_DIR") or os.path.join(OVN, "repos")
 STATE = os.environ.get("OVN_STATE_DIR") or os.path.join(OVN, "state")
 
 BOOKKEEP_SUBJECT = re.compile(r"^(chore\(|docs\(queue)", re.I)
+# q-stage-budget (2026-11-29): the stub-then-drop path (`chore: stub new source file before implement` + `chore: drop unfilled stub ...`) makes a commit PAIR per failed attempt (iptv reminderPolling.test.ts: 5 pairs,
+# 10 commits -> "8 fleet commits in 3h - parked 1 queue item"). Harness bookkeeping, not model work: OVN_CHURN_STUB_EXEMPT=off restores counting them.
+STUB_BOOKKEEP = re.compile(r"^chore: (stub new source file before implement|drop unfilled stub)\b", re.I)
+
+
+def _bookkeeping(subject):
+    if BOOKKEEP_SUBJECT.match(subject):
+        return True
+    return os.environ.get("OVN_CHURN_STUB_EXEMPT", "on") != "off" and bool(STUB_BOOKKEEP.match(subject))
 BOOKKEEP_FILE = re.compile(
     r"(^|/)(OVERNIGHT_[A-Z_]+|CLAUDE_QUEUE[A-Z_]*|ROADMAP|AGENTS|README|CHANGELOG)[^/]*$|\.(md|txt|rst|uid|import|lock|log|jsonl?)$|(^|/)(backlog|roadmap|state)/",
     re.I)
@@ -200,7 +209,7 @@ def detect(commits, now, window_h=None, min_n=None, pair_min=None, min_r=3, min_
     min_n = MIN_N if min_n is None else min_n
     pair_min = PAIR_MIN if pair_min is None else pair_min
     lo = now - window_h * 3600
-    win = sorted((c for c in commits if lo <= c["t"] <= now and not BOOKKEEP_SUBJECT.match(c["s"])), key=lambda c: c["t"])
+    win = sorted((c for c in commits if lo <= c["t"] <= now and not _bookkeeping(c["s"])), key=lambda c: c["t"])
     byfile = collections.defaultdict(list)
     for c in win:
         files = [p for p in c["f"] if not BOOKKEEP_FILE.search(p)]
@@ -290,7 +299,7 @@ def detect_pingpong(commits, now, window_h=None, gap_s=None):
     window_h = WINDOW_H if window_h is None else window_h
     gap_s = PINGPONG_GAP_S if gap_s is None else gap_s
     lo = now - window_h * 3600
-    win = sorted((c for c in commits if lo <= c["t"] <= now and not BOOKKEEP_SUBJECT.match(c["s"])), key=lambda c: c["t"])
+    win = sorted((c for c in commits if lo <= c["t"] <= now and not _bookkeeping(c["s"])), key=lambda c: c["t"])
     byfile = collections.defaultdict(list)
     for c in win:
         files = [p for p in c["f"] if not BOOKKEEP_FILE.search(p)]

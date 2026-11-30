@@ -167,7 +167,7 @@ osr_aider(){ printf '%s\n' "$2" > "$T/scn/aider.$1"; }      # osr_aider N|defaul
 osr_autotest(){ printf '%s\n' "$2" > "$T/scn/autotest.$1"; }
 
 osr_run(){   # osr_run <runner args...>  -> rc in $RC, combined output in $T/out.txt ; callers set OVN_* via `VAR=x osr_run ...`
-  ( cd "$T" && HOME="$H" OSR_SCN="$T/scn" OSR_LLM="$T/llm" OVN_STAGE_STARTUP_TIMEOUT="${OVN_STAGE_STARTUP_TIMEOUT:-1500}" \
+  ( cd "$T" && HOME="$H" OSR_SCN="$T/scn" OSR_LLM="$T/llm" OVN_STAGE_STARTUP_TIMEOUT="${OVN_STAGE_STARTUP_TIMEOUT:-1500}"  OVN_STAGE_BUDGET_GRACE="${OVN_STAGE_BUDGET_GRACE:-off}" OVN_STAGE_NOEDIT_FASTFAIL="${OVN_STAGE_NOEDIT_FASTFAIL:-off}" \
       bash "$RUNNER" "$@" ) > "$T/out.txt" 2>&1 < /dev/null
   RC=$?
 }

@@ -1366,6 +1366,14 @@ Make the minimal change to the named .gd file(s), valid Godot 4 that parses clea
     # ImportError slipped through). Keeping the change uncommitted lets the scoped gate actually run the
     # step's tests; we commit ONLY after it's green.
     local _archuse=(${archargs[@]+"${archargs[@]}"}); [ "$_efmt" = whole ] && _archuse=()
+    # q-stage-budget (2026-11-29) SHADOW: OVN_STAGE_NOEDIT_FASTFAIL=off|shadow (default shadow). A sentinel checks at OVN_STAGE_NOEDIT_FASTFAIL_AT seconds (default 240) whether ANY file in the
+    # worktree changed; if none did it writes a marker, and after the attempt a `would_adjust_fastfail` row (dur, fail reason, rc) is journalled. Nothing is killed: a pass row = a false positive, a fail row saved (dur - AT).
+    local _nf_mark="" _nf_pid="" _nf_at="${OVN_STAGE_NOEDIT_FASTFAIL_AT:-240}"
+    if [ "${OVN_STAGE_NOEDIT_FASTFAIL:-shadow}" != off ]; then
+      _nf_mark="$atmp.nf"
+      ( sleep "$_nf_at"; [ -z "$(git -C "$wt" status --porcelain -uall 2>/dev/null)" ] && echo "noedit@${_nf_at}" > "$_nf_mark" ) >/dev/null 2>&1 &
+      _nf_pid=$!
+    fi
     ( cd "$wt" && timeout "$STEP_TIMEOUT" aider \
         --yes-always --no-check-update --no-detect-urls --no-auto-commits --edit-format "$_efmt" \
         --model "openai/$MODEL" --openai-api-base "$LITELLM/v1" --openai-api-key "$LKEY" \
@@ -1375,6 +1383,7 @@ Make the minimal change to the named .gd file(s), valid Godot 4 that parses clea
         ${rdargs[@]+"${rdargs[@]}"} "${fargs[@]}" --message "$msg" ) > "$atmp" 2>&1
     cat "$atmp" >> "$slog"
     local dur=$(( $(date +%s) - t0 ))
+    if [ -n "$_nf_pid" ]; then pkill -P "$_nf_pid" 2>/dev/null; kill "$_nf_pid" 2>/dev/null; wait "$_nf_pid" 2>/dev/null; fi
     # capture aider's token accounting for value-per-task tracking (sum across the step's exchanges)
     local toks_sent toks_recv
     toks_sent="$(grep -oiE '[0-9.]+k? +sent' "$atmp" 2>/dev/null | grep -oiE '^[0-9.]+k?' | awk '/[kK]/{gsub(/[kK]/,"");s+=$1*1000;next}{s+=$1}END{print int(s)}')"; toks_sent="${toks_sent:-0}"
@@ -1472,6 +1481,25 @@ Make the minimal change to the named .gd file(s), valid Godot 4 that parses clea
       else
         fa="$(ovn_hto 60 classify_fail bash "$HOME/overnight-queue/ovn_classify_fail.sh" "$atmp" reverted 2>/dev/null)"; rc=1
         excerpt="$(grep -iE 'error|fail|assert|expected|traceback|<failure|cannot|not found|no attribute|no such' "$atmp" 2>/dev/null | tail -4 | tr '\n' ' ' | cut -c1-320)"
+      fi
+    fi
+    # q-stage-budget (2026-11-29) SHADOW journal rows (see the sentinel above and ovn_stage_budget_replay.py / docs/Q_STAGE_BUDGET_2026-11-29.md).
+    if [ -n "$_nf_mark" ]; then
+      if [ -s "$_nf_mark" ]; then
+        jlog "$(jq -nc --arg r "$RUNID" --argjson i "$idx" --argjson a "$att" --argjson d "$dur" --argjson at "$_nf_at" --arg fa "${fa:-}" --argjson rc "${rc:-0}" '{run:$r,step:$i,attempt:$a,event:"would_adjust_fastfail",mode:"shadow",no_edit_at:$at,dur:$d,fail_reason:$fa,rc:$rc}')"
+        say "  step $idx att $att fast-fail (shadow): no file changed after ${_nf_at}s - would stop the attempt there (ran ${dur}s, outcome ${fa:-pass})"
+      fi
+      rm -f "$_nf_mark" 2>/dev/null
+    fi
+    # GRACE (shadow): the attempt hit the step timeout while an edit had already landed in the tree (the cap cut the gate off). Run the step's own gate on the partial tree once (bounded) and journal green/red:
+    # green = a larger budget / a post-timeout gate would have landed it (the finished 300-345 s attempts that applied an edit pass 46 %). OVN_STAGE_BUDGET_GRACE=off|shadow (default shadow), gate cap OVN_STAGE_BUDGET_GATE_TIMEOUT (90 s).
+    if [ "$fa" = "timeout" ] && [ "${OVN_STAGE_BUDGET_GRACE:-shadow}" != off ] && [ -n "$(git -C "$wt" status --porcelain -uall 2>/dev/null)" ]; then
+      local _gr_rc=0 _gr_log; _gr_log="$(mktemp "${TMPDIR:-/tmp}/ovn_grace_$$.XXXXXX")" || _gr_log=""
+      if [ -n "$_gr_log" ] && [ -f "$_gr_log" ]; then
+        ovn_hto "${OVN_STAGE_BUDGET_GATE_TIMEOUT:-90}" budget_grace bash -c 'cd "$1" && bash "$2/scripts/ovn_autotest.sh" "$1"' _ "$wt" "$HOME/overnight-queue" > "$_gr_log" 2>&1 || _gr_rc=$?
+        jlog "$(jq -nc --arg r "$RUNID" --argjson i "$idx" --argjson a "$att" --argjson d "$dur" --argjson g "$_gr_rc" '{run:$r,step:$i,attempt:$a,event:"would_adjust_grace",mode:"shadow",dur:$d,gate_rc:$g,gate_green:($g==0)}')"
+        say "  step $idx att $att grace (shadow): an edit had landed when the ${STEP_TIMEOUT}s cap hit; its own gate on the partial tree: $([ "$_gr_rc" = 0 ] && echo GREEN || echo "red rc=$_gr_rc") (not credited)"
+        rm -f "$_gr_log" 2>/dev/null
       fi
     fi
     # Z3 B0 (D-review 2026-11-07): the editor replays its few-shot most often when the FINAL architect message is not an instruction (tool call / file ask), i.e. in attempts that end no-edit / empty-file /

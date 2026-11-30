@@ -1292,6 +1292,24 @@ ovn_empty_test_files_added() {
   return 0
 }
 
+# q-stage-budget (2026-11-29): the twin of ovn_empty_test_files_added for a test file that existed (size > 0 at <from>) and was MODIFIED down to 0 bytes at <to> (a whole-file edit that wrote nothing). Prints the paths.
+# 45-day replay over origin/overnight/feature of 7 clones (about 20k commits): 0 such commits (25 0-byte ADDS, 0 modify-to-empty) - the detector is a shadow tripwire with no corpus hit, no false positive.
+ovn_truncated_test_files() {
+  local from="$1" to="${2:-HEAD}" f sz osz
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      */test_*.py|test_*.py|*_test.py|*.test.ts|*.test.tsx|*.test.js|*.test.jsx|*.spec.ts|*.spec.tsx|*.spec.js|*_test.go|*Test.java|*Tests.swift|test_*.gd|*/test_*.gd) ;;
+      *) continue;;
+    esac
+    sz="$(git cat-file -s "$to:$f" 2>/dev/null)" || continue
+    [ "$sz" = 0 ] || continue
+    osz="$(git cat-file -s "$from:$f" 2>/dev/null)" || continue
+    [ "${osz:-0}" -gt 0 ] && echo "$f"
+  done < <(git diff --name-only -z --diff-filter=M "$from" "$to" 2>/dev/null | tr '\0' '\n')
+  return 0
+}
+
 ovn_fixup_dedupe_defs() {
   local from="${1:-}" od f out ext py changed=0 files=()
   [ "${OVN_FIXUP_DEDUPE:-on}" = off ] && return 0

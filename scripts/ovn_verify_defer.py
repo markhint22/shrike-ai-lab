@@ -70,9 +70,78 @@ def is_test_path(p):
     return bool(TEST_PATH.search(p or ""))
 
 
-def has_test_func(path):
+EXTENDS_RE = re.compile(r"^[ \t]*(?:@\w+[ \t]+)*(?:class_name[ \t]+\w+[ \t]+)?extends[ \t]+(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z_][A-Za-z0-9_.]*))", re.M)
+GUT_BASES = ("GutTest", "res://addons/gut/test.gd")
+_SKIP_DIRS = {".git", ".godot", "node_modules", "addons", ".venv", "venv", "__pycache__"}
+# engine classes a project base can never inherit tests from: a test file that extends one of these and has no `func test_` of its own is trivial (None would mean "cannot judge" and credit it)
+ENGINE_BASES = frozenset("""Object RefCounted Resource Node Node2D Node3D Control CanvasItem CanvasLayer Window Viewport SubViewport Sprite2D Sprite3D AnimatedSprite2D AnimationPlayer Area2D Area3D
+CharacterBody2D CharacterBody3D RigidBody2D RigidBody3D StaticBody2D StaticBody3D Camera2D Camera3D Timer Label Button Panel Container VBoxContainer HBoxContainer MarginContainer GridContainer
+TextureRect ColorRect ProgressBar LineEdit RichTextLabel TileMap AudioStreamPlayer AudioStreamPlayer2D Marker2D Path2D Line2D Polygon2D CollisionShape2D MeshInstance3D Theme Texture2D Script
+PackedScene Tween HTTPRequest Thread Mutex Semaphore""".split())
+
+
+def inherit_mode():
+    v = (os.environ.get("OVN_GUT_EXTENDS_INHERIT", "on") or "on").strip().lower()
+    return "off" if v == "off" else "on"
+
+
+def _find_class(tree, name):
+    """path of the .gd file declaring `class_name <name>` under tree (skips addons/.godot), else None"""
+    rx = re.compile(r"^[ \t]*class_name[ \t]+%s\b" % re.escape(name), re.M)
+    for root, dirs, files in os.walk(tree):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        for fn in files:
+            if fn.endswith(".gd"):
+                fp = os.path.join(root, fn)
+                try:
+                    with open(fp, encoding="utf-8", errors="replace") as f:
+                        if rx.search(f.read()):
+                            return fp
+                except OSError:
+                    pass
+    return None
+
+
+def _gd_has_tests(path, tree, depth=0):
+    """True / False / None. A GUT file that `extends "res://x/base_test.gd"` (or a class_name base) inherits the base's test_ functions: it is judged by the chain, and an
+    unresolvable base is None (cannot judge, never trivial). OVN_GUT_EXTENDS_INHERIT=off restores the old own-text-only judgement."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return None
+    if TEST_FUNC[".gd"].search(txt):
+        return True
+    if inherit_mode() == "off":
+        return False
+    m = EXTENDS_RE.search(txt)
+    if not m:
+        return False
+    base = m.group(1) or m.group(2) or m.group(3)
+    if base in GUT_BASES or base.startswith("res://addons/gut/"):
+        return False
+    if base.split(".")[0] in ENGINE_BASES and not (m.group(1) or m.group(2)):
+        return False   # an engine base (extends Node): no tests to inherit; a project class_name of the same name would shadow it, which Godot forbids
+    if depth >= 5:
+        return None
+    if base.startswith("res://"):
+        bp = os.path.join(tree, base[6:])
+    elif m.group(1) or m.group(2):
+        bp = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), base))   # a quoted path without res:// is relative to this file
+    else:
+        bp = _find_class(tree, base.split(".")[0])
+    if not bp or not os.path.isfile(bp):
+        return None
+    return _gd_has_tests(bp, tree, depth + 1)
+
+
+def has_test_func(path, tree=None):
     """True when the file holds at least one test function; None when the language is not one we can judge (never treated as trivial)."""
     ext = os.path.splitext(path)[1].lower()
+    if ext == ".gd":
+        if tree is None:
+            tree = _tree_of(path)
+        return _gd_has_tests(path, tree)
     rx = TEST_FUNC.get(ext) or (TEST_FUNC_JS if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs") else None)
     if rx is None:
         return None
@@ -83,12 +152,24 @@ def has_test_func(path):
         return None
 
 
+def _tree_of(path):
+    """the repo root above a test path: the nearest ancestor holding project.godot or .git, else the file's directory"""
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(d, "project.godot")) or os.path.exists(os.path.join(d, ".git")):
+            return d
+        n = os.path.dirname(d)
+        if n == d:
+            return os.path.dirname(os.path.abspath(path))
+        d = n
+
+
 def trivial_targets(cmd, tree):
     """existing -gtest targets of a GUT clause that hold no `func test_`."""
     out = []
     for t in targets(cmd):
         fp = os.path.join(tree, t)
-        if os.path.isfile(fp) and has_test_func(fp) is False:
+        if os.path.isfile(fp) and has_test_func(fp, tree) is False:
             out.append(t)
     return out
 
@@ -173,19 +254,31 @@ def _has_artifact_probe(pre):
     return all(_simple_probe(s) for s in segs[:-1])
 
 
-def check(prog_lines, ln, cmd, tree):
-    """-> 'DEFER-ARTIFACT <t,..>' | 'DEFER-ONLY <t,..>' | 'NO <reason>'"""
-    if ln < 1 or ln > len(prog_lines):
-        return "NO line-out-of-range"
-    line = prog_lines[ln - 1]
-    if "gut_cmdln" not in (cmd or ""):
-        return "NO not-gut"
-    tg = targets(cmd)
-    if not tg:
-        return "NO no-gtest-target"
-    missing = [t for t in tg if not os.path.isfile(os.path.join(tree, t))]
-    if not missing:
-        return "NO target-exists"
+UT_S = re.compile(r"unittest\s+discover\b.*?(?:^|\s)-s\s+['\"]?([^\s'\"]+)", re.S)
+UT_P = re.compile(r"unittest\s+discover\b.*?(?:^|\s)-p\s+['\"]?([^\s'\"*?\[]+)['\"]?(?=\s|$)", re.S)
+
+
+def ut_mode(m=None):
+    v = (m or os.environ.get("OVN_VERIFY_DEFER_UNITTEST", "shadow") or "shadow").strip().lower()
+    return v if v in ("off", "shadow", "enforce") else "shadow"
+
+
+def unittest_target(cmd):
+    """`python3 -m unittest discover -s D -p F` (F a literal file name, no glob) -> 'D/F' (relative, ./ stripped), else ''"""
+    if "unittest" not in (cmd or "") or "discover" not in cmd:
+        return ""
+    ms, mp = UT_S.search(cmd), UT_P.search(cmd)
+    if not ms or not mp:
+        return ""
+    d = ms.group(1).rstrip("/")
+    f = mp.group(1)
+    if not f.endswith(".py"):
+        return ""
+    return os.path.normpath(os.path.join(d, f)).lstrip("./")
+
+
+def _later_creators(prog_lines, ln, line, missing, alts=None):
+    """None when every missing target is the lead path of a later OPEN line of the same [feat:] group (or one of its `alts`), else the NO reason"""
     m = FEAT.search(line)
     if not m:
         return "NO no-feat-group"
@@ -193,23 +286,76 @@ def check(prog_lines, ln, cmd, tree):
     later = [l for l in prog_lines[ln:] if OPEN.match(l) and not PARKED.search(l) and ("[feat:%s]" % feat) in l]
     leads = set(lead_path(l) for l in later)
     for t in missing:
-        if t not in leads:
+        if t not in leads and not any(a in leads for a in (alts or {}).get(t, ())):
             return "NO no-later-open-sibling-creates %s" % t
-    pre = cmd[:cmd.index("gut_cmdln")]
-    pre = pre.rsplit("godot", 1)[0] if "godot" in pre else pre
-    artifact = _has_artifact_probe(pre)
-    verdict = "%s %s" % ("DEFER-ARTIFACT" if artifact else "DEFER-ONLY", ",".join(missing))
+    return None
+
+
+def _own_test_suffix(line, tree, verdict):
     om = own_mode()
     lead = lead_path(line)
     if om != "off" and lead and is_test_path(lead):
         lp = os.path.join(tree, lead)
-        triv = has_test_func(lp) is False if os.path.isfile(lp) else None   # None = the step's own test file is missing
+        triv = has_test_func(lp, tree) is False if os.path.isfile(lp) else None   # None = the step's own test file is missing
         if triv or triv is None:
             why = "own-test-trivial %s" % lead if triv else "own-test-missing %s" % lead
             if om == "enforce":
                 return "NO " + why
             return verdict + " WOULD-NO " + why
     return verdict
+
+
+def check_unittest(prog_lines, ln, cmd, tree):
+    """the `unittest discover -s D -p F` twin of check(): F does not exist yet and a LATER open sibling of the same [feat:] group has D/F as its lead path.
+    Same verdict shapes (DEFER-ARTIFACT when the clause carries an artifact probe before the unittest launcher, else DEFER-ONLY)."""
+    if ln < 1 or ln > len(prog_lines):
+        return "NO line-out-of-range"
+    line = prog_lines[ln - 1]
+    t = unittest_target(cmd)
+    if not t:
+        return "NO no-unittest-target"
+    if os.path.isfile(os.path.join(tree, t)):
+        return "NO target-exists"
+    # xlite: the planner names the python test `tests/<f>` (the GUT dir) while the clause discovers `tools/tests/<f>`; the queue's own relocation lands it in tools/tests (corpus: 32 of 76 rows).
+    # OVN_VERIFY_DEFER_UT_RELOCATE=off drops this alias.
+    alts = {}
+    if os.environ.get("OVN_VERIFY_DEFER_UT_RELOCATE", "on") != "off" and t.startswith("tools/tests/"):
+        alts[t] = ("tests/" + t[len("tools/tests/"):],)
+        if lead_path(line) in alts[t]:
+            return "NO own-lead-is-alias %s" % lead_path(line)   # this step IS the test-creating one and named the wrong dir in its own clause: a real defect, not a later sibling's job
+    bad = _later_creators(prog_lines, ln, line, [t], alts)
+    if bad:
+        return bad
+    pre = cmd[:cmd.index("unittest")].rstrip()
+    pre = re.sub(r"\s*(?:&&)?\s*\S*python[\d.]*\s+-m$", "", pre)   # drop the `python3 -m` launcher (and the && that joined it)
+    artifact = _has_artifact_probe(pre + " && x") if pre.strip() else False
+    verdict = "%s %s" % ("DEFER-ARTIFACT" if artifact else "DEFER-ONLY", t)
+    return _own_test_suffix(line, tree, verdict)
+
+
+def check(prog_lines, ln, cmd, tree):
+    """-> 'DEFER-ARTIFACT <t,..>' | 'DEFER-ONLY <t,..>' | 'NO <reason>'"""
+    if ln < 1 or ln > len(prog_lines):
+        return "NO line-out-of-range"
+    line = prog_lines[ln - 1]
+    if "gut_cmdln" not in (cmd or ""):
+        if "unittest" in (cmd or ""):
+            return check_unittest(prog_lines, ln, cmd, tree)
+        return "NO not-gut"
+    tg = targets(cmd)
+    if not tg:
+        return "NO no-gtest-target"
+    missing = [t for t in tg if not os.path.isfile(os.path.join(tree, t))]
+    if not missing:
+        return "NO target-exists"
+    bad = _later_creators(prog_lines, ln, line, missing)
+    if bad:
+        return bad
+    pre = cmd[:cmd.index("gut_cmdln")]
+    pre = pre.rsplit("godot", 1)[0] if "godot" in pre else pre
+    artifact = _has_artifact_probe(pre)
+    verdict = "%s %s" % ("DEFER-ARTIFACT" if artifact else "DEFER-ONLY", ",".join(missing))
+    return _own_test_suffix(line, tree, verdict)
 
 
 def main(argv):

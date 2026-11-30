@@ -174,7 +174,7 @@ CRLF_PROGRESS="$(printf '# Progress\r\n- [ ] [T5] scripts/battle/x.gd — Ensure
 printf '%s' "$CRLF_PROGRESS" | mkrepo w; loop w tests/test_x.gd 12 170; reset
 rc="$(run OVN_CHURN_REPOS="w")"
 ok "BYTES: CRLF + trailing spaces + unicode + 6KB line + invalid utf-8: exactly the 3 matching lines change (1 + the 2 identical duplicates), numstat 3/3" "$(git -C "$T/origin_w.git" diff --numstat overnight/feature~1 overnight/feature | tr '\t' ' ' | grep -qx '3 3 OVERNIGHT_PROGRESS.md' && echo 1 || echo 0)"
-ok "BYTES: every line still ends in CRLF, the invalid bytes and trailing spaces survive, unrelated lines byte-identical" "$(git -C "$T/origin_w.git" show overnight/feature:OVERNIGHT_PROGRESS.md > "$T/w_new.md"; git -C "$T/origin_w.git" show overnight/feature~1:OVERNIGHT_PROGRESS.md > "$T/w_old.md"; [ "$(grep -c $'\r$' "$T/w_new.md")" = "$(grep -c $'\r$' "$T/w_old.md")" ] && grep -qa $'Unrelated   \r$' "$T/w_new.md" && grep -qa $'\xff\xfe bytes line' "$T/w_new.md" && python3 - "$T/w_old.md" "$T/w_new.md" <<'EOS'
+ok "BYTES: every line still ends in CRLF, the invalid bytes and trailing spaces survive, unrelated lines byte-identical" "$(git -C "$T/origin_w.git" show overnight/feature:OVERNIGHT_PROGRESS.md > "$T/w_new.md"; git -C "$T/origin_w.git" show overnight/feature~1:OVERNIGHT_PROGRESS.md > "$T/w_old.md"; [ "$(LC_ALL=C grep -ac $'\r$' "$T/w_new.md")" = "$(LC_ALL=C grep -ac $'\r$' "$T/w_old.md")" ] && LC_ALL=C grep -qa $'Unrelated   \r$' "$T/w_new.md" && LC_ALL=C grep -qa $'\xff\xfe bytes line' "$T/w_new.md" && python3 - "$T/w_old.md" "$T/w_new.md" <<'EOS'
 import sys
 a=open(sys.argv[1],'rb').read().split(b"\n"); b=open(sys.argv[2],'rb').read().split(b"\n")
 d=[(x,y) for x,y in zip(a,b) if x!=y]

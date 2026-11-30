@@ -1012,6 +1012,17 @@ run_repo_verification() {
         _ut_out="$(mktemp "${TMPDIR:-/tmp}/ovn-ut.XXXXXX")"
         PYTHONPATH="$(cd "$(dirname "$_ut_f")/.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" timeout 120 "$_ut_py" -m unittest discover -s "$(dirname "$_ut_f")" -p "$(basename "$_ut_f")" > "$_ut_out" 2>&1
         _ovn_rc=$?; cat "$_ut_out" >> "$task_log"
+        # q-stage-budget (2026-11-29) SHADOW: xlite python tests dropped into tests/ (the GUT dir) import their module from tools/ (tools/changelog.py), which is not on the path
+        # (`_FailedTest` / ModuleNotFoundError: 12 such files, outcome error(verify-skipped)). OVN_VERIFY_TOOLS_PYPATH=off|shadow|on (default shadow): when the first run failed with an import error and
+        # <repo>/tools exists, run the SAME clause once more with tools/ added to PYTHONPATH. shadow journals the retry verdict only; on adopts it.
+        if [ "$_ovn_rc" -ne 0 ] && [ "${OVN_VERIFY_TOOLS_PYPATH:-shadow}" != off ] && [ -d "$PWD/tools" ] && grep -aqE 'ModuleNotFoundError|ImportError|_FailedTest' "$_ut_out" 2>/dev/null; then
+          local _ut_out3 _ut_rc3; _ut_out3="$(mktemp "${TMPDIR:-/tmp}/ovn-ut.XXXXXX")"
+          PYTHONPATH="$(cd "$(dirname "$_ut_f")/.." && pwd)/tools:$(cd "$(dirname "$_ut_f")/.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" timeout 120 "$_ut_py" -m unittest discover -s "$(dirname "$_ut_f")" -p "$(basename "$_ut_f")" > "$_ut_out3" 2>&1
+          _ut_rc3=$?
+          echo "--- verify: unittest ${_ut_f#./} import error; retry with tools/ on PYTHONPATH rc=${_ut_rc3} (mode=${OVN_VERIFY_TOOLS_PYPATH:-shadow}) ---" >> "$task_log"
+          if [ "${OVN_VERIFY_TOOLS_PYPATH:-shadow}" = on ]; then cat "$_ut_out3" >> "$task_log"; cp "$_ut_out3" "$_ut_out"; _ovn_rc=$_ut_rc3; fi
+          rm -f "$_ut_out3"
+        fi
         _ut_n="$(sed -n 's/^Ran \([0-9][0-9]*\) test.*/\1/p' "$_ut_out" | tail -1)"; rm -f "$_ut_out"
         if [ "$_ovn_rc" -eq 5 ] || { [ "$_ovn_rc" -eq 0 ] && [ "${_ut_n:-0}" -eq 0 ]; }; then
           _ut_unrunnable="${_ut_unrunnable:-${_ut_f#./}}"; continue
@@ -3437,6 +3448,26 @@ $(ovn_udiff_nudge_text)"
           fi
         fi
       fi
+      # TRUNCATED-TEST-FILE GUARD (q-stage-budget 2026-11-29): a test file that HAD content and was modified down to 0 bytes. OVN_TRUNCTEST_GUARD=shadow (default) only logs;
+      # =on restores the file from BEFORE_SHA in one follow-up commit; =off disables. 45-day corpus: 0 hits, so the default stays shadow.
+      if [ "${OVN_TRUNCTEST_GUARD:-shadow}" != off ] && declare -F ovn_truncated_test_files >/dev/null 2>&1; then
+        _ovn_trunc_t="$(ovn_truncated_test_files "$BEFORE_SHA" "$AFTER_SHA")"
+        if [ -n "$_ovn_trunc_t" ]; then
+          if [ "${OVN_TRUNCTEST_GUARD:-shadow}" = on ]; then
+            echo "--- TRUNCATED-TEST-FILE GUARD: restoring test file(s) the cycle truncated to 0 bytes: $(echo "$_ovn_trunc_t" | tr '\n' ' ') ---" >> "$task_log"
+            _ovn_trunc_paths=()
+            while IFS= read -r _tf; do
+              [ -n "$_tf" ] || continue
+              git checkout -q "$BEFORE_SHA" -- "$_tf" 2>/dev/null && _ovn_trunc_paths+=("$_tf")
+            done <<< "$_ovn_trunc_t"
+            if [ "${#_ovn_trunc_paths[@]}" -gt 0 ]; then
+              git commit -q -m "fix: restore test file(s) truncated to 0 bytes by the cycle" -- "${_ovn_trunc_paths[@]}" 2>/dev/null && AFTER_SHA="$(git rev-parse HEAD)"
+            fi
+          else
+            echo "--- TRUNCATED-TEST-FILE GUARD (shadow): $(echo "$_ovn_trunc_t" | tr '\n' ' ')modified to 0 bytes - would restore (OVN_TRUNCTEST_GUARD=on) ---" >> "$task_log"
+          fi
+        fi
+      fi
       # Auto-regenerate a frozen OpenAPI contract (2026-09-17), if this repo has adopted
       # that pattern (gitlark: backend/scripts/export_openapi.py writes to docs/openapi.json
       # at the repo ROOT, not under backend/ - confirmed via the script's own OUTPUT_PATH).
@@ -3530,6 +3561,14 @@ $(ovn_udiff_nudge_text)"
         [ -n "$TSC_OUT" ] && echo "$TSC_OUT" >> "$task_log"
         AFTER_SHA="$(git rev-parse HEAD)"   # 2026-11-10 (Z8b-D): the gate may have added an unused-import fix commit on top
         if echo "$TSC_OUT" | grep -q "TSC-RATCHET-REGRESSION"; then
+          # q-stage-budget (2026-11-29) SHADOW design for a ts-regression repair attempt (the test-red path gets a bounded Tier-2 fix-up, a ts revert gets none: iptv 7 reverts in 24h): journal what such an
+          # attempt would be fed (net-new error count + the first error lines) and whether it is small enough to try (OVN_TS_FIXUP_MAX_ADDED, default 3). OVN_TS_FIXUP=off|shadow (default shadow, log only:
+          # state/ts_fixup_shadow.log). No LLM call is made here; enabling a real attempt needs the Tier-2 executor wired to this site (see docs/Q_STAGE_BUDGET_2026-11-29.md).
+          if [ "${OVN_TS_FIXUP:-shadow}" != off ]; then
+            _ovn_ts_add="$(printf '%s\n' "$TSC_OUT" | sed -nE 's/.*this commit added ([0-9]+).*/\1/p' | head -1)"
+            _ovn_ts_errs="$(printf '%s\n' "$TSC_OUT" | grep -E 'error TS[0-9]' | head -2 | tr '\n' '|' | cut -c1-300)"
+            echo "$(date '+%F %T') $repo id=$id added=${_ovn_ts_add:-?} would-attempt=$([ -n "$_ovn_ts_add" ] && [ "$_ovn_ts_add" -le "${OVN_TS_FIXUP_MAX_ADDED:-3}" ] && echo yes || echo no) errors=${_ovn_ts_errs}" >> "$SCRIPT_DIR/state/ts_fixup_shadow.log" 2>/dev/null
+          fi
           echo "--- TS-RATCHET: commit raised type errors above baseline — reverting to ${BEFORE_SHA} ---" >> "$task_log"
           git reset --hard "$BEFORE_SHA" --quiet
           git clean -fd --quiet 2>/dev/null

@@ -697,6 +697,25 @@ shadow_check(){  # $1 = line number in $PROG, about to be credited. Sets $_LAST_
       _LAST_VERIFY_WHY="unittest target missing ($_udir/$_upat does not exist: discover matched nothing)"; tail_out="unittest-target-missing $tail_out"
     fi
   fi
+  # q-stage-budget (2026-11-29): the `unittest discover -s D -p F` twin of the GUT deferral below. F is the deliverable of a LATER open sibling step of the same [feat:] group (xlite tools/tests/test_*.py,
+  # 68 rows of rc=5 Ran 0 tests noise in 11-25..28): scripts/ovn_verify_defer.py check handles the unittest shape. OVN_VERIFY_DEFER_UNITTEST=off|shadow|enforce (default SHADOW: a
+  # note=unittest-target-deferred row in verify_defer_shadow.log, the verdict is unchanged). enforce: probe-carrying clause (DEFER-ARTIFACT) -> PASS why=unittest-target-deferred; probe-less
+  # (DEFER-ONLY) -> UNRUNNABLE rc 127 (indeterminate, never credited). The clause text is never rewritten.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 127 ] && [ "${OVN_VERIFY_DEFER_UNITTEST:-shadow}" != off ] && [ -f "$_VC_DIR/ovn_verify_defer.py" ] && grep -aq 'unittest' <<< "$vcmd" && grep -aq 'discover' <<< "$vcmd"; then
+    local _udr _udk _uact="${OVN_VERIFY_DEFER_UNITTEST:-shadow}"
+    _udr="$(timeout 20 python3 "$_VC_DIR/ovn_verify_defer.py" check "$PROG" "$ln" --tree "$PWD" --cmd "$vcmd" 2>/dev/null | head -1)"
+    _udk="${_udr%% *}"
+    case "$_udk" in
+      DEFER-ARTIFACT|DEFER-ONLY)
+        local _uran=no; grep -aq 'Ran 0 tests' <<< "$out" && _uran=yes   # unittest really ran and matched nothing (a failed `grep` probe before it never reaches unittest: no such evidence)
+        echo "$ts repo=$_REPO_LABEL line=$ln note=unittest-target-deferred kind=$_udk action=$_uact ran0=$_uran targets=${_udr#* } cmd=$(printf '%s' "$vcmd" | head -c 160)" >> "$(dirname "$SHADOW_LOG")/verify_defer_shadow.log" 2>/dev/null
+        if [ "$_uact" = enforce ] && [ "$_udk" = DEFER-ARTIFACT ] && [ "$_uran" = yes ] && [[ "$_udr" != *WOULD-NO* ]]; then
+          rc=0; _LAST_VERIFY_WHY="unittest-target-deferred"; _whymark=" why=unittest-target-deferred"; tail_out="unittest-target-deferred ${_udr#* } $tail_out"
+        elif [ "$_uact" = enforce ] && [ "$_udk" = DEFER-ONLY ] && [ "$_uran" = yes ]; then
+          rc=127; _LAST_VERIFY_RC=127; _LAST_VERIFY_WHY="unittest target ${_udr#* } is created by a later step of this feature (no probe in the clause: not credited, not failed)"; tail_out="unittest-target-deferred-only $tail_out"
+        fi ;;
+    esac
+  fi
   # B1: GUT prints "Could not find script" for a missing -gtest target, then runs the whole suite and exits 0 - the target is not there, so the clause did not pass
   if _verify_is_gut "$vcmd" && [ "${OVN_GUT_MISSING_TARGET:-fail}" != ignore ] && { grep -aq 'Could not find script' <<< "$out" || _verify_gut_gdir_missing "$vcmd"; }; then
     [ "$rc" -eq 0 ] && rc=1

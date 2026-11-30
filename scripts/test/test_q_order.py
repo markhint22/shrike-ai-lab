@@ -263,7 +263,7 @@ MUTANTS = [
     ("defer: parked sibling counts", "scripts/ovn_verify_defer.py", "if OPEN.match(l) and not PARKED.search(l) and", "if OPEN.match(l) and", ["D3"]),
     ("defer: sibling of another feature counts", "scripts/ovn_verify_defer.py", '("[feat:%s]" % feat) in l]', '"[feat:" in l]', ["D6"]),
     ("defer: existing target deferred", "scripts/ovn_verify_defer.py", 'if not missing:\n        return "NO target-exists"', "if False:\n        return 'x'", ["D7"]),
-    ("defer: hallucinated target deferred", "scripts/ovn_verify_defer.py", "        if t not in leads:\n            return", "        if False:\n            return", ["D2", "D11"]),
+    ("defer: hallucinated target deferred", "scripts/ovn_verify_defer.py", "        if t not in leads and not any(a in leads for a in (alts or {}).get(t, ())):\n            return", "        if False:\n            return", ["D2", "D11"]),
     ("defer: probe-less treated as artifact", "scripts/ovn_verify_defer.py", "artifact = _has_artifact_probe(pre)", "artifact = True", ["D5", "D13"]),
     ("verify: deferral never applied", "scripts/lib_verify_clause.sh", 'if [ "$_dact" = enforce ] && [ "$_dvk" = DEFER-ARTIFACT ]; then', 'if false; then', ["D8"]),
     ("verify: kill switch ignored", "scripts/lib_verify_clause.sh", 'local _dmode="${OVN_VERIFY_DEFER:-enforce}"', 'local _dmode=enforce', ["D9", "D10"]),
