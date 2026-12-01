@@ -653,7 +653,11 @@ run_gate() {
     [ -f "$mainfile" ] && cmp -s "$df" "$mainfile" && continue  # unchanged — skip the expensive build
     log "  gate: docker build in $ddir"
     imgtag="hygiene-gate-$(basename "$repo")-$$-$RANDOM"
-    ( cd "$ddir" && timeout 400 docker build -t "$imgtag" -f "$(basename "$df")" . ) >/dev/null 2>&1; rc=$?
+    # 2026-11-30: a monorepo Dockerfile whose railway.toml dockerfilePath names it is built by Railway with the REPO ROOT as context (COPY iptv-backend/...);
+    # building it from its own dir failed in 1s on every pass (iptv_apps claude/feature red 14:30-18:40). Mirror Railway: root context + -f <rel>.
+    _dctx="$ddir"; _df_arg="$(basename "$df")"
+    if [ -f "$dir/railway.toml" ] && grep -qE "^[[:space:]]*dockerfilePath[[:space:]]*=[[:space:]]*\"$rel\"" "$dir/railway.toml"; then _dctx="$dir"; _df_arg="$rel"; fi
+    ( cd "$_dctx" && timeout 400 docker build -t "$imgtag" -f "$_df_arg" . ) >/dev/null 2>&1; rc=$?
     docker rmi "$imgtag" >/dev/null 2>&1
     [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
     [ "$rc" -ne 0 ] && return 1
