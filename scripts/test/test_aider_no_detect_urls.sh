@@ -16,9 +16,18 @@ for f in run_overnight.sh ovn_stage_runner.sh reconcile_branches.sh; do
   ok "$f: every one ($n) carries --no-detect-urls ($m)" "[ $n = $m ]"
 done
 ok "run_overnight.sh: the aider calls use AIDER_BASE_ARGS (so the one array covers them)" "grep -c 'aider \"\${AIDER_BASE_ARGS\[@\]}\"' '$ROOT/run_overnight.sh' | grep -qvx 0"
-ok "no other file under the queue tree launches aider with --yes-always" "[ \"\$(grep -rl -e '--yes-always' '$ROOT' --include='*.sh' --include='*.py' 2>/dev/null | grep -v -e '/scripts/test/' -e '/repos/' -e '/state/' -e '/logs/' -e '/attic/' -e 'run_overnight.sh' -e 'ovn_stage_runner.sh' -e 'reconcile_branches.sh' | wc -l | tr -d ' ')\" = 0 ]"
+# 2026-12-02: a COMMENT that merely names the flag (scripts/lib_aider_ignore.sh line 3) is not a launch site; only a non-comment line counts (same rule as sites() above)
+others(){ grep -rn -e '--yes-always' "${1:-$ROOT}" --include='*.sh' --include='*.py' 2>/dev/null | grep -v -e '/scripts/test/' -e '/repos/' -e '/state/' -e '/logs/' -e '/attic/' -e 'run_overnight.sh' -e 'ovn_stage_runner.sh' -e 'reconcile_branches.sh' | grep -v -e 'pgrep' -e '^[^:]*:[0-9]*:[[:space:]]*#' | wc -l | tr -d ' '; }
+ok "no other file under the queue tree launches aider with --yes-always (comment-only mentions do not count)" "[ \"\$(others)\" = 0 ]"
+ok "scripts/lib_ts_repair.sh and lib_aider_ignore.sh never build an aider command line themselves (ts-repair gets AIDER_BASE_ARGS from run_overnight.sh)" "! grep -v -e '^[[:space:]]*#' '$ROOT/scripts/lib_ts_repair.sh' '$ROOT/scripts/lib_aider_ignore.sh' | grep -q -e '--yes-always'"
+ok "run_overnight.sh: the ts-repair aider call is handed the AIDER_BASE_ARGS array (carries --no-detect-urls)" "grep -q 'ovn_ts_repair_run .* -- \"\${AIDER_BASE_ARGS\[@\]}\"' '$ROOT/run_overnight.sh'"
+# mutants for the matcher above: a comment-only file is ignored, a real new launch site is counted
+tmp="$(safe_mktemp_dir nodet)" || exit 1; trap 'safe_rm_rf "$tmp"' EXIT; mkdir -p "$tmp/cm" "$tmp/ln"
+printf '#!/bin/bash\n# aider (--yes-always) mentioned in a comment only\n:\n' > "$tmp/cm/lib_c.sh"; printf '#!/bin/bash\naider --yes-always --no-check-update "$@"\n' > "$tmp/ln/lib_l.sh"
+ok "MUTANT matcher: a comment-only mention is not counted" "[ \"\$(others '$tmp/cm')\" = 0 ]"
+nok "MUTANT matcher: a real new launch site in a new lib file IS counted" "[ \"\$(others '$tmp/ln')\" = 0 ]"
 # mutant: strip the flag from the reconcile site -> the check above must fail
-tmp="$(safe_mktemp_dir nodet)" || exit 1; trap 'safe_rm_rf "$tmp"' EXIT; sed 's/ --no-detect-urls//' "$ROOT/reconcile_branches.sh" > "$tmp/r.sh"
+sed 's/ --no-detect-urls//' "$ROOT/reconcile_branches.sh" > "$tmp/r.sh"
 n="$(grep -v -e '^[0-9]*:[[:space:]]*#' <(grep -n -e '--yes-always' "$tmp/r.sh") | wc -l | tr -d ' ')"; m="$(grep -c -e '--no-detect-urls' "$tmp/r.sh")"
 nok "MUTANT flag removed from reconcile_branches.sh is detected" "[ $n = $m ]"
 echo "no-detect-urls: pass=$P fail=$F"; [ "$F" = 0 ]
