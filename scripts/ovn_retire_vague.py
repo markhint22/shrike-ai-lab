@@ -12,7 +12,7 @@
 #                 can never open -> no-op forever.
 # Conservative: an item is only DEAD-PATH if it gives one-or-more slash paths AND
 # NONE of them exist. An item with at least one existing named file is kept.
-import re, sys, os, subprocess
+import re, sys, os, subprocess, time
 # 2026-10-09: Godot sidecar files. `loadout_preset.gd.uid` used to match as `loadout_preset.gd` (the regex stopped at `.gd` because \b holds before the
 # next `.`), so five valid "Delete the orphaned file ...gd.uid" items were classified dead-path - that .gd is gone by definition, only the .uid is left
 # - and retired. The compound `<ext>.uid` forms MUST precede their bare extension (alternation order), and .tscn/.tres are real scene/resource files.
@@ -393,6 +393,56 @@ def _journal_cap(lf):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
+# 2026-12-01 (q-gate-diag, F1 of the 12-01 analyst report): an implementation item phrased `Add \`formatPhone\` function` / `Add FEEDBACK_MAX_CHARS ...` names a source file that does not exist yet but has
+# no create phrasing, so it was retired as dead-path while its sibling TEST item ([feat:] tag) stayed open and could only fail with ModuleNotFoundError / "Cannot find module" (gitlark 13 build-red
+# reverts, iptv_apps ts-regression 8, billwatch api-mismatch 9). The sibling test names the module under test: when an OPEN sibling test path carries the missing source file's stem, the source item is
+# the creator of that file and is NOT dead. OVN_RETIRE_ORPHAN_SRC=shadow (default: journal `would-keep` rows to <state>/retire_orphan_shadow.log, change nothing) | on (keep the item) | off.
+_ORPHAN_STEM_MIN = 4
+
+def _src_stem(path):
+    b = os.path.basename(path)
+    b = re.sub(r"\.(test|spec)\.[A-Za-z]+$", "", b)
+    b = re.sub(r"\.[A-Za-z0-9]+$", "", b)
+    b = re.sub(r"^test_", "", b)
+    b = re.sub(r"_test$", "", b)
+    return b
+
+def _orphan_src_hit(line, sibling_tests):
+    """the missing non-test source path of `line` whose stem an open sibling test of the same feature carries, else None"""
+    m = FEAT_TAG.search(line)
+    if not m or not sibling_tests.get(m.group(1)):
+        return None
+    head = _head(line[len("- [ ]"):])
+    if _STALE_MODIFY_RE.search(head):
+        return None   # `Ensure/Update/Fix/Extend ...` names an EXISTING file: a missing one is genuinely dead
+    for pth in _head_slash_paths(head):
+        if TEST_PATH.search(pth) or _path_exists(pth):
+            continue
+        st = _src_stem(pth)
+        if len(st) >= _ORPHAN_STEM_MIN and any(st in ts for ts in sibling_tests[m.group(1)]):
+            return pth
+    return None
+
+def _orphan_journal(line, pth, mode):
+    try:
+        sd = os.environ.get("OVN_STATE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state")
+        f = os.path.join(sd, "retire_orphan_shadow.log")
+        row = "%s %s would-keep %s | %s" % (time.strftime("%F %T"), mode, pth, line[:160])
+        if os.path.exists(f) and row.split(" ", 2)[2] in _read_tail(f):
+            return
+        with open(f, "a") as fh:
+            fh.write(row + "\n")
+    except Exception:
+        pass
+
+def _read_tail(f):
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(0, 2); n = fh.tell(); fh.seek(max(0, n - 60000))
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
 LAST_GONE = [0]
 
 def process(path):
@@ -413,6 +463,15 @@ def process(path):
             cp = _creation_paths(ln) if (m and classify(ln, None) is None) else set()   # a sibling that itself gets retired (vague/gone/dead) must not shield
             if cp:
                 by_feat.setdefault(m.group(1), []).append((i, cp))
+    sibling_tests = {}
+    for ln in lines:
+        if ln.startswith("- [ ]"):
+            m = FEAT_TAG.search(ln)
+            if m and not SKIP.search(ln):
+                for pth in _head_slash_paths(_head(ln[len("- [ ]"):])):
+                    if TEST_PATH.search(pth):
+                        sibling_tests.setdefault(m.group(1), set()).add(_src_stem(pth))
+    _orphan_mode = os.environ.get("OVN_RETIRE_ORPHAN_SRC", "shadow")
     for i, ln in enumerate(lines):
         sib = None
         if ln.startswith("- [ ]"):
@@ -420,6 +479,15 @@ def process(path):
             if m and m.group(1) in by_feat:
                 sib = {m.group(1): set().union(*[cp for j, cp in by_feat[m.group(1)] if j != i])}
         cls = classify(ln, sib) if ln.startswith("- [ ]") else None
+        if cls == "dead-path" and _orphan_mode != "off":
+            try:
+                _oh = _orphan_src_hit(ln, {k: v for k, v in sibling_tests.items()})
+            except Exception:
+                _oh = None   # review 2026-12-01: the orphan detector is an observer in shadow mode - a bug in it must never stop the retire pass
+            if _oh:
+                _orphan_journal(ln, _oh, _orphan_mode)
+                if _orphan_mode == "on":
+                    cls = None
         if cls == "vague":
             vague.append(ln[len("- [ ] "):])
         elif cls == "dead-path":

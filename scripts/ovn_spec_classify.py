@@ -89,7 +89,36 @@ def clean_bare_verify(cmd):
 # 2026-10-13 (spec-intake-5-lanes): `VERIFY: Run `pytest x -v`.` - the 27B writes a verb in front of the backticked command, so the clause reads as prose to every parser that wants the
 # backtick right after `VERIFY:` (TAA line 1485: 4 credit refusals 'item has no VERIFY clause'). R01 rewrites it to the plain backticked form; this is the same reading for a line the
 # repair has not reached yet. Only a leading Run / Execute / Check and exactly one backticked command (optionally followed by a period) count; the command must start with a tool word R01 knows.
-R01_CMDS = re.compile(r"^(grep|test|ls|python3?|pytest|cd|godot|npm|npx|\./gradlew)\b")
+# 2026-12-01 (q-gate-diag): xlite's VERIFY clauses name the engine as `~/godot/godot4 --headless ...` (165+ NO_VERIFY_CLAUSE rows: the green push was landed-uncredited and the next cycle ALREADY-DONE
+# credited it). The tool word may carry a `~/` or `$HOME/` directory prefix and be `godot4`. SHADOW by default: OVN_R01_GODOT=shadow (default) keeps the OLD decision and journals every clause only the
+# new pattern would accept to state/r01_godot_shadow.log; =on uses the new pattern; =off neither. Replay on the box (95 distinct xlite NO_VERIFY_CLAUSE lines): old 0 recognised, new 25 - and 4 of
+# those 25 name a -gtest target file that does not exist yet (test_retreat_rule_plan.gd ...), so `on` needs a target-exists guard first (docs/Q_GATE_DIAG_2026-12-01.md).
+_R01_OLD = re.compile(r"^(grep|test|ls|python3?|pytest|cd|godot|npm|npx|\./gradlew)\b")
+_R01_NEW = re.compile(r"^(?:(?:~|\$HOME|\$\{HOME\})/(?:[\w.-]+/)*)?(grep|test|ls|python3?|pytest|cd|godot4?|npm|npx|\./gradlew)\b")
+_R01_SEEN = set()
+
+
+class _R01Cmds:
+    def match(self, text):
+        mode = os.environ.get("OVN_R01_GODOT", "shadow")
+        if mode == "on":
+            return _R01_NEW.match(text)
+        old = _R01_OLD.match(text)
+        if old is None and mode == "shadow" and _R01_NEW.match(text) and text not in _R01_SEEN:
+            _R01_SEEN.add(text)
+            try:
+                import time
+                sd = os.environ.get("OVN_STATE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state")
+                f = os.path.join(sd, "r01_godot_shadow.log")
+                if not os.path.exists(f) or os.path.getsize(f) < 200000:
+                    with open(f, "a") as fh:
+                        fh.write("%s would-match %s\n" % (time.strftime("%F %T"), text[:160].replace("\n", " ")))
+            except Exception:
+                pass
+        return old
+
+
+R01_CMDS = _R01Cmds()
 _VERB_BACKTICKED = re.compile(r"^(?:Run|Execute|Check)\s+`([^`]+)`\s*\.?\s*$", re.I)
 _VERB_BARE = re.compile(r"^(?:Run|Execute|Check)\s+([^`]+?)\s*$", re.I)
 

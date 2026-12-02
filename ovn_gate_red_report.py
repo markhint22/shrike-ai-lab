@@ -9,6 +9,8 @@ Source: logs/branch_hygiene.log (default $OVN_DIR/logs/branch_hygiene.log, else 
   [branch-hygiene TS]   MERGED NAME feat (+N) -> develop   the pass landed (green)
   [branch-hygiene TS]   gate FAILED (...) for NAME      the pass is red
   FAILED tests/x.py::t - msg  /  ERROR tests/x.py       pytest short-summary lines of the failing gate
+q-gate-diag (2026-12-01): the cause line comes from the failure records branch_hygiene.sh writes (state/gate_fail_detail/<repo>-<lane>-<ts>.json: failing step, exit code, duration, failing ids, last output lines,
+docker context, tip sha); --records DIR points elsewhere (default $OVN_STATE_DIR, else <OVN_DIR or this script's dir>/state; --records none disables). No record in the streak window = the old log-only output.
 Per repo it prints each RED STREAK (consecutive gate-failed passes): first-failure time, last red time, how it ended (green merge time, or STILL RED), pass count,
 the failing test ids (with the number of passes each id failed in, and whether the id was in the FIRST red pass = the cause, or appeared later), the failure CLASS
 (contract = openapi/api-tags tests, other), and with --git the commits that landed on REF (default origin/overnight/feature) between the last green merge and the first
@@ -18,6 +20,7 @@ from datetime import datetime, timedelta
 
 HDR = re.compile(r"^\[branch-hygiene (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]\s+(.*)$")
 SEC = re.compile(r"^=== (\S+) \(")
+FEATLINE = re.compile(r"^feature branch: (\S+)")
 MERGED = re.compile(r"^MERGED (\S+) ")
 RED = re.compile(r"^gate FAILED \([^)]*\) for (\S+)")
 TESTID = re.compile(r"^(FAILED|ERROR) (\S+?)(?: - .*)?$")
@@ -49,6 +52,10 @@ def parse(fh, repo=None, since=None):
                     cur = None
                 continue
             if cur is None:
+                continue
+            fb = FEATLINE.match(body)
+            if fb:
+                cur["lane"] = fb.group(1)
                 continue
             mm = MERGED.match(body)
             if mm and mm.group(1) == cur["repo"]:
@@ -83,6 +90,10 @@ def streaks(passes):
                 for i in p["ids"]:
                     cur["ids"][i] = cur["ids"].get(i, 0) + 1
                 cur.setdefault("passes", []).append({"ts": p["ts"], "ids": p["ids"]})
+                if p.get("lane"):
+                    cur.setdefault("lanes", [])
+                    if p["lane"] not in cur["lanes"]:
+                        cur["lanes"].append(p["lane"])
             elif p["status"] == "merged":
                 if cur is not None:
                     cur["end"] = p["ts"]
@@ -93,6 +104,80 @@ def streaks(passes):
             res.append(cur)
         out[repo] = res
     return out
+
+
+REC_WINDOW_MIN = int(os.environ.get("OVN_GATE_RED_REC_WINDOW_MIN", "90"))   # a record is written at the END of a gate run: allow this long after the last red pass started
+
+
+_TS_LOCAL = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+
+def _normalize_record(r):
+    """a record with the field types the report relies on, or None. A type-malformed file (ts_local a number, failing_ids a string, step a list ...) must never crash the report (review 2026-12-01)."""
+    if not isinstance(r, dict):
+        return None
+    if not (isinstance(r.get("repo"), str) and r["repo"] and isinstance(r.get("ts_local"), str) and _TS_LOCAL.match(r["ts_local"])):
+        return None
+    o = dict(r)
+    for k in ("step", "lane", "tip", "docker_context"):
+        v = o.get(k)
+        o[k] = v if isinstance(v, str) else ("" if v is None else str(v))
+    for k in ("failing_ids", "tail"):
+        v = o.get(k)
+        o[k] = [x if isinstance(x, str) else str(x) for x in v] if isinstance(v, list) else []
+    for k in ("exit_code", "duration_s", "failing_ids_total"):
+        v = o.get(k)
+        o[k] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    if o["failing_ids_total"] is None:
+        o["failing_ids_total"] = len(o["failing_ids"])
+    o["timeout_hit"] = o.get("timeout_hit") is True
+    return o
+
+
+def load_records(recdir):
+    """every readable state/gate_fail_detail/*.json (a corrupt or foreign file is skipped), oldest first; [] when the dir is absent or recdir == 'none'."""
+    out = []
+    if not recdir or recdir == "none":
+        return out
+    d = os.path.join(recdir, "gate_fail_detail")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(d, n), "r", errors="replace") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        r = _normalize_record(r)
+        if r is not None:
+            out.append(r)
+    out.sort(key=lambda r: r["ts_local"])
+    return out
+
+
+def streak_records(s, recs):
+    """the records of one streak: same repo, a lane the streak ran (when the log named lanes), written between the first red pass and the last red pass + REC_WINDOW_MIN."""
+    try:
+        end = (datetime.strptime(s["last"], "%Y-%m-%d %H:%M:%S") + timedelta(minutes=REC_WINDOW_MIN)).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return []
+    lanes = s.get("lanes") or []
+    return [r for r in recs if r["repo"] == s["repo"] and s["first"] <= r["ts_local"] <= end and (not lanes or r.get("lane") in lanes)]
+
+
+def describe_cause(recs):
+    """the cause of a streak from its records: the FIRST failing record (what turned the lane red) plus how the failing step varied afterwards."""
+    if not recs:
+        return None
+    f = recs[0]
+    steps = {}
+    for r in recs:
+        steps[r.get("step", "?")] = steps.get(r.get("step", "?"), 0) + 1
+    return {"first": f, "records": len(recs), "steps": steps}
 
 
 def git_commits(gdir, ref, after, before=None):
@@ -116,6 +201,7 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--git")
     ap.add_argument("--ref", default="origin/overnight/feature")
+    ap.add_argument("--records", help="state dir holding gate_fail_detail/ (default $OVN_STATE_DIR or <OVN_DIR|script dir>/state; 'none' = ignore the records)")
     a = ap.parse_args(argv)
     log = a.log
     if not log:
@@ -130,9 +216,12 @@ def main(argv=None):
         if p["status"] in ("red", "merged"):
             nowred[p["repo"]] = p["status"]
     rows = []
+    recdir = a.records or os.environ.get("OVN_STATE_DIR") or os.path.join(os.environ.get("OVN_DIR") or os.path.dirname(os.path.abspath(__file__)), "state")
+    recs = load_records(recdir)
     for repo, ss in sorted(st.items()):
         for s in ss:
             s["class"] = classify(list(s["ids"]))
+            s["cause"] = describe_cause(streak_records(s, recs))
             if a.git:
                 before = s["first"]
                 after = s["last_green"] or (datetime.strptime(s["first"], "%Y-%m-%d %H:%M:%S") - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
@@ -148,6 +237,20 @@ def main(argv=None):
     for s in rows:
         state = "ended %s" % s["end"] if s["end"] else "STILL RED"
         print("== %s: RED %s -> %s (%s), %d red pass(es), class=%s" % (s["repo"], s["first"], s["last"], state, s["n"], s["class"]))
+        c = s.get("cause")
+        if c:
+            f = c["first"]
+            print("   cause (gate_fail_detail %s): step=%s exit=%s duration=%ss%s tip=%s%s" % (f.get("ts_local", "?"), f.get("step", "?"), f.get("exit_code"), f.get("duration_s"),
+                  (" " + f["docker_context"]) if f.get("docker_context") else "", (f.get("tip") or "?")[:10], "  [timeout]" if f.get("timeout_hit") else ""))
+            if len(c["steps"]) > 1 or c["records"] > 1:
+                print("     %d record(s); steps: %s" % (c["records"], ", ".join("%s x%d" % kv for kv in sorted(c["steps"].items(), key=lambda kv: -kv[1]))))
+            ids = f.get("failing_ids") or []
+            if ids:
+                print("     failing ids (%s of %s): %s" % (len(ids), f.get("failing_ids_total", len(ids)), ", ".join(i[:80] for i in ids[:5]) + (" ..." if len(ids) > 5 else "")))
+            for l in (f.get("tail") or [])[-3:]:
+                print("     | " + l[:160])
+        else:
+            print("   cause: no gate_fail_detail record in this window (log head/tail cap only)")
         print("   first-failure ids (cause): %s" % (", ".join(s["first_ids"]) or "(none captured: log head/tail cap)"))
         for i, n in sorted(s["ids"].items(), key=lambda kv: -kv[1]):
             tag = "" if i in s["first_ids"] else "  [appeared later]"

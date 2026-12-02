@@ -99,13 +99,21 @@ fi
 if [ "$_vm_mode" = shadow ] && has "$_vm_sig" && [ -n "${OVN_VERIFY_MALFORMED_SHADOW_LOG:-}" ]; then
   printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tl" >> "$OVN_VERIFY_MALFORMED_SHADOW_LOG" 2>/dev/null || true
 fi
+# 2026-12-01 (q-gate-diag, pure bugfix): the scout-grounding line "no such file in the repo (fictional path)" (the SCOUT dropped a planned file, then the model asked for files: verdict no-edit)
+# matched `no such (file|module)` below and labelled 13 rows (billwatch 9, iptv_apps 4) api-mismatch. Review 2026-12-01: the first fix demanded ` or directory|:|<quote>|EOL` after the phrase, which also
+# dropped real variants (`No such file\r` from a CRLF log, `no such file  or directory`, `No such file x`, curly quotes). The fix now removes ONLY the grounding phrase itself (any case, any run of
+# spaces) from the text the api-mismatch signature sees: every other `no such file|module` form still classifies api-mismatch, and a real ImportError/traceback in the same log still wins.
+# OVN_CLASSIFY_NOSUCH_TIGHT=off restores the old bare pattern (phrase not removed).
+abuf="$buf"
+[ "${OVN_CLASSIFY_NOSUCH_TIGHT:-on}" = off ] || abuf="$(printf '%s' "$buf" | LC_ALL=C sed -E 's/[Nn][Oo][[:space:]]+[Ss][Uu][Cc][Hh][[:space:]]+([Ff][Ii][Ll][Ee]|[Mm][Oo][Dd][Uu][Ll][Ee])[[:space:]]+[Ii][Nn][[:space:]]+[Tt][Hh][Ee][[:space:]]+[Rr][Ee][Pp][Oo]//g')"
+has_api(){ printf '%s' "$abuf" | grep -qiE "$1"; }
 if has 'exceed_context_size|context window|contextwindowexceeded|context size has been exceeded|context.{0,15}exceeded|context_length|prompt is too long|maximum context length|reduce the (amount|number)'; then
   echo "context-exceeded"
 elif has 'searchreplacenoexactmatch|unifieddiffnomatch|did not (exactly )?match|failed to apply|no exact match|the diff (block|did not)|edit block'; then
   echo "diff-not-applied"                 # model produced a diff but it didn't apply (stale/hallucinated context lines)
 elif has 'timed out|timeout|hard-killed|killed by signal|SIGTERM'; then
   echo "timeout"
-elif has 'attributeerror|importerror|modulenotfounderror|has no attribute|is not defined|nameerror|cannot find name|undefined (name|variable)|no such (file|module)'; then
+elif has_api 'attributeerror|importerror|modulenotfounderror|has no attribute|is not defined|nameerror|cannot find name|undefined (name|variable)|no such (file|module)'; then
   echo "api-mismatch"                      # guessed a wrong path / method / import that does not exist
 elif has 'syntaxerror|indentationerror|parse error|unexpected (token|indent|eof|character)|invalid syntax|SCRIPT ERROR'; then
   echo "syntax-error"                      # produced code that does not parse (auto-reverted)

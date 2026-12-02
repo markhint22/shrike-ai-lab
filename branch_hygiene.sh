@@ -145,7 +145,8 @@ hyg_gate_run() {
   ( cd "$dir" && "$@" ) > "$tmp" 2>&1; rc=$?
   hyg_gate_cap "$kind" < "$tmp"
   if [ "$rc" -ne 0 ] && declare -F hyg_infra_text >/dev/null 2>&1 && hyg_infra_text "$tmp"; then _GATE_INFRA_HIT=1; fi   # host storage exhaustion, not a red test (hyg_infra_decide; guarded like hyg_fail_detail)
-  if [ "$rc" -ne 0 ] && declare -F hyg_fail_detail >/dev/null 2>&1; then _GATE_FAIL_DETAIL="$(hyg_fail_detail "$tmp")"; fi   # the failing test for the streak alert (before the file is removed; guarded: test_hygiene_gate_cap extracts this function alone)
+  if [ "$rc" -ne 0 ] && declare -F hyg_fail_detail >/dev/null 2>&1; then _GATE_FAIL_DETAIL="$(hyg_fail_detail "$tmp")"; fi
+  if declare -F hyg_rec_end >/dev/null 2>&1; then hyg_rec_end "$rc" "$kind" "$tmp" || true; fi   # q-gate-diag: failing ids + tail for the gate-failure record (guarded like the line above; never changes rc)   # the failing test for the streak alert (before the file is removed; guarded: test_hygiene_gate_cap extracts this function alone)
   rm -f "$tmp"
   return $rc
 }
@@ -180,6 +181,112 @@ _GATE_FAIL_DETAIL=""
 hyg_fail_detail() {   # <file with gate output or GUT-FAIL-ID lines> -> one line, never fails
   [ -s "${1:-}" ] && [ -x "$SCRIPT_DIR/scripts/ovn_extract_failure.sh" ] || return 0
   bash "$SCRIPT_DIR/scripts/ovn_extract_failure.sh" "$1" 2>/dev/null | cut -c1-300
+  return 0
+}
+# --- gate-failure RECORDER (2026-12-01, package q-gate-diag; SHADOW-safe) ----------------------------------------------------------------------------------------------------
+# 2026-11-30 iptv_apps' claude lane was red for 5 hours and nobody could tell why: the log keeps a capped head/tail and the docker/npm/migration steps discard their output. When
+# run_gate fails it now writes ONE compact JSON record - failing step, exit code, duration, up to 40 failing test ids (pytest FAILED/ERROR, vitest FAIL, gradle FAILED), the last 30 output lines
+# of that step, the docker build context + Dockerfile arg, the tip sha - to state/gate_fail_detail/<repo>-<lane>-<utc ts>.json (newest OVN_GATE_DIAG_KEEP=200 kept) and to the rolling
+# state/gate_fail_last_<repo>.json. ovn_gate_red_report.py prints the cause from these. It ONLY writes files: every call is wrapped (subshell + `|| true`), uses ${var:-} for every
+# expansion, and the wrapper returns the body's own exit status untouched. OVN_GATE_DIAG=off disables (and stops the extra temp files); DRY_RUN=1 and the HYGIENE_GATE_ONLY probe never write.
+_GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0=0; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""
+hyg_rec_reset() { _GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0="$SECONDS"; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""; return 0; }
+hyg_rec_begin() { hyg_rec_reset; _GATE_STEP="${1:-}"; _GATE_STEP_CTX="${2:-}"; return 0; }   # <step name> [context]
+hyg_rec_tmp() {   # a temp file for a step whose output used to be discarded; /dev/null when diagnostics are off or mktemp fails (the step then behaves exactly as before)
+  local t=""
+  [ "${OVN_GATE_DIAG:-on}" = off ] || t="$(mktemp 2>/dev/null)" || t=""
+  [ -n "$t" ] && echo "$t" || echo /dev/null
+  return 0
+}
+hyg_rec_rm() { case "${1:-}" in ''|/dev/null) ;; *) rm -f "$1" 2>/dev/null;; esac; return 0; }
+hyg_rec_redact() {   # stdin -> stdout: common secret shapes replaced by [REDACTED] (review 2026-12-01: the record keeps 30 output lines + the kept log copy; an env echo / npm ERR / docker build arg can carry a token)
+  LC_ALL=C sed -E \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[REDACTED private key]/' \
+    -e 's/gh[pousr]_[A-Za-z0-9]{16,}/[REDACTED]/g' -e 's/github_pat_[A-Za-z0-9_]{16,}/[REDACTED]/g' \
+    -e 's/sk-[A-Za-z0-9_-]{16,}/[REDACTED]/g' -e 's/(AKIA|ASIA)[0-9A-Z]{16}/[REDACTED]/g' -e 's/xox[abprs]-[A-Za-z0-9-]{10,}/[REDACTED]/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/[REDACTED]/g' \
+    -e 's#(://)[^/@[:space:]]+:[^/@[:space:]]+@#\1[REDACTED]@#g' \
+    -e 's/([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])[[:space:]]+[A-Za-z0-9._~+\/=-]{8,}/\1 [REDACTED]/g' \
+    -e "s/(([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Aa][Pp][Ii]_[Kk][Ee][Yy]|[Aa][Pp][Ii]-[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss]-[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]|[Cc][Ll][Ii][Ee][Nn][Tt]_[Ss][Ee][Cc][Rr][Ee][Tt])[A-Za-z0-9_]*[\"']?[[:space:]]*[=:][[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]\"',;]+)/\\1[REDACTED]/g" 2>/dev/null
+  return 0
+}
+hyg_rec_sink() {   # <file>: stdin -> the LAST OVN_GATE_DIAG_MAXBYTES (20 MB) of it in <file>; memory bounded, writes the file only at the end, never fails and ALWAYS drains stdin: a full disk / file-size limit
+  tail -c "${OVN_GATE_DIAG_MAXBYTES:-20000000}" > "${1:-/dev/null}" 2>/dev/null   # can therefore never kill or fail the build step that feeds it (a plain `> file` redirect can: ENOSPC / SIGXFSZ in the child)
+  cat > /dev/null 2>&1
+  return 0
+}
+hyg_rec_cap() {   # <kind pytest|vitest|gradle|text> <output file>: fill _GATE_REC_IDS / _GATE_REC_IDS_N / _GATE_REC_TAIL
+  local k="${1:-}" f="${2:-}" esc; esc=$'\033'
+  [ -s "$f" ] || return 0
+  _GATE_REC_TAIL="$(tail -c 200000 "$f" 2>/dev/null | tail -n 30 | tr -d '\000' | sed "s/${esc}\[[0-9;]*[A-Za-z]//g" | cut -c1-400)"
+  case "$k" in
+    pytest) _GATE_REC_IDS="$(grep -aE '^(FAILED|ERROR) ' "$f" 2>/dev/null | sed -E 's/^(FAILED|ERROR) //; s/ - .*$//' | awk '!s[$0]++' | cut -c1-300)";;
+    vitest) _GATE_REC_IDS="$(sed "s/${esc}\[[0-9;]*[A-Za-z]//g" "$f" 2>/dev/null | sed -nE 's/^[[:space:]]*FAIL[[:space:]]+//p' | awk '!s[$0]++' | cut -c1-300)";;
+    gradle) _GATE_REC_IDS="$(grep -aE ' FAILED$' "$f" 2>/dev/null | grep -avE '^(> Task|FAILURE|Execution failed)' | sed -E 's/ FAILED$//' | awk '!s[$0]++' | cut -c1-300)";;
+    *) _GATE_REC_IDS="";;
+  esac
+  _GATE_REC_IDS_N="$(printf '%s' "$_GATE_REC_IDS" | grep -c . 2>/dev/null)" || _GATE_REC_IDS_N=0
+  _GATE_REC_IDS="$(printf '%s\n' "$_GATE_REC_IDS" | head -n 500)"   # the per-run record keeps 40, state/gate_failures.jsonl up to 500
+  _GATE_REC_FIRST="$(grep -a -m1 -E '^E  |Traceback|ImportError|ModuleNotFoundError|AssertionError|error TS[0-9]+|Cannot find module|COPY failed|MULTIPLE HEADS|SCRIPT ERROR' "$f" 2>/dev/null | sed "s/${esc}\[[0-9;]*[A-Za-z]//g" | cut -c1-300)" || _GATE_REC_FIRST=""
+  return 0
+}
+hyg_rec_end() {   # <rc> <kind> [output file]: stamp the step's exit code + duration; on a failure harvest ids/tail from the file
+  local rc="${1:-1}" kind="${2:-text}" f="${3:-}"
+  _GATE_STEP_RC="$rc"; _GATE_STEP_DUR=$(( SECONDS - ${_GATE_STEP_T0:-0} )) 2>/dev/null || _GATE_STEP_DUR=0
+  if [ "$rc" != 0 ] && [ "${OVN_GATE_DIAG:-on}" != off ] && [ -n "$f" ] && [ "$f" != /dev/null ] && [ -s "$f" ]; then hyg_rec_cap "$kind" "$f" 2>/dev/null || true; hyg_rec_keep "$f" "$rc" 2>/dev/null || true; fi
+  return 0
+}
+# hyg_rec_keep <output file> <rc>: the COMPLETE output of a FAILING step, kept BEFORE any head/tail cap, as logs/hygiene_gate/failed/<ts>.<repo>.<step>.rc<rc>.log (first 20 MB; failing runs are pruned after
+# OVN_GATE_DIAG_FAIL_DAYS=14 days, the capped log dir after 3). Sets _GATE_REC_LOG. Best effort: never changes a gate result.
+hyg_rec_keep() {
+  local f="${1:-}" rc="${2:-1}" d="${OVN_HYGIENE_GATE_DIR:-${SCRIPT_DIR:-.}/logs/hygiene_gate}/failed" dst st
+  _GATE_REC_LOG=""
+  [ -s "$f" ] && mkdir -p "$d" 2>/dev/null && [ -w "$d" ] || return 0
+  st="${_GATE_STEP:-step}"; st="${st//[^A-Za-z0-9._-]/_}"
+  dst="$d/$(date +%Y%m%d-%H%M%S).$(basename "${repo:-repo}").$st.rc$rc.log"
+  head -c 20000000 "$f" 2>/dev/null | hyg_rec_redact > "$dst" 2>/dev/null; [ -s "$dst" ] || { rm -f "$dst" 2>/dev/null; return 0; }   # redacted copy (secret shapes -> [REDACTED])
+  _GATE_REC_LOG="$dst"
+  find "${d:?}" -maxdepth 1 -type f -mtime +"${OVN_GATE_DIAG_FAIL_DAYS:-14}" -exec rm -f {} + 2>/dev/null
+  return 0
+}
+hyg_rec_text() {   # <kind> <string>: same as hyg_rec_cap for output that only exists as a string (dep gate, GUT ids); never fails
+  [ "${OVN_GATE_DIAG:-on}" = off ] && return 0
+  local t; t="$(mktemp 2>/dev/null)" || return 0
+  printf '%s\n' "${2:-}" > "$t" 2>/dev/null && hyg_rec_cap "${1:-text}" "$t" 2>/dev/null
+  rm -f "$t" 2>/dev/null; return 0
+}
+hyg_gate_record() {   # <repo path> <worktree> <rc>: always returns 0 (callers also wrap it in a subshell and `|| true`)
+  [ "${OVN_GATE_DIAG:-on}" = off ] && return 0
+  [ "${DRY_RUN:-0}" = 1 ] && return 0
+  [ "${HYGIENE_GATE_ONLY:-0}" = 1 ] && return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local name lane d f tip keep sd; name="$(basename "${1:-repo}")"; lane="${FEAT:-unknown}"; lane="${lane//[^A-Za-z0-9._-]/_}"
+  sd="${STATE_DIR:-}"; [ -n "$sd" ] || return 0
+  d="$sd/gate_fail_detail"; mkdir -p "$d" 2>/dev/null || return 0
+  [ -d "$d" ] && [ -w "$d" ] || return 0
+  tip="$(git -C "${2:-.}" rev-parse HEAD 2>/dev/null)" || tip=""
+  local r_tail r_ids r_first r_det   # every free-text field passes the secret redaction before it is written (ghp_/sk-/Bearer/password= shapes; hyg_rec_redact)
+  r_tail="$(printf '%s' "${_GATE_REC_TAIL:-}" | hyg_rec_redact)"; r_ids="$(printf '%s' "${_GATE_REC_IDS:-}" | hyg_rec_redact)"
+  r_first="$(printf '%s' "${_GATE_REC_FIRST:-}" | hyg_rec_redact)"; r_det="$(printf '%s' "${_GATE_FAIL_DETAIL:-}" | hyg_rec_redact)"
+  f="$d/${name}-${lane}-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
+  jq -n --arg repo "$name" --arg lane "${FEAT:-unknown}" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg tsl "$(date '+%F %T')" --arg tip "$tip" \
+        --arg step "${_GATE_STEP:-}" --arg rc "${_GATE_STEP_RC:-${3:-}}" --arg grc "${3:-}" --arg dur "${_GATE_STEP_DUR:-0}" --arg ctx "${_GATE_STEP_CTX:-}" --arg note "${_GATE_STEP_NOTE:-}" \
+        --arg det "$r_det" --arg ids "$r_ids" --arg idn "${_GATE_REC_IDS_N:-0}" --arg tail "$r_tail" \
+        --arg first "$r_first" --arg logp "${_GATE_REC_LOG:-}" --arg flk "${_GATE_FLAKE_MATCH:-}" --arg to "${_GATE_TIMEOUT_HIT:-0}" --arg ih "${_GATE_INFRA_HIT:-0}" --arg ir "${_GATE_INFRA_RED:-0}" '
+    def num(x): (x|tonumber? // null);
+    {schema: 1, ts: $ts, ts_local: $tsl, repo: $repo, lane: $lane, tip: $tip, step: (if $step == "" then "unknown" else $step end),
+     exit_code: num($rc), gate_rc: num($grc), duration_s: (num($dur) // 0), timeout_hit: ($to == "1"), infra_hit: ($ih == "1"), infra_red: ($ir == "1"),
+     docker_context: $ctx, note: $note, fail_detail: $det, first_error: $first, log_path: $logp, flake_match: $flk,
+     failing_ids: ($ids | split("\n") | map(select(length > 0)) | .[:40]), failing_ids_total: (num($idn) // 0),
+     tail: ($tail | split("\n") | .[-30:])}' > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null || { rm -f "$f.tmp" 2>/dev/null; return 0; }
+  cp -f "$f" "$sd/gate_fail_last_${name}.json" 2>/dev/null || true
+  # state/gate_failures.jsonl: one compact line per failing gate with the ids UNCAPPED up to 500 (the per-run record keeps 40); bounded to the newest 2000 lines
+  jq -c -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg repo "$name" --arg lane "${FEAT:-unknown}" --arg head "$tip" --arg runner "${_GATE_STEP:-unknown}" --arg rc "${_GATE_STEP_RC:-${3:-}}" \
+     --arg ids "$r_ids" --arg first "$r_first" --arg logp "${_GATE_REC_LOG:-}" --arg flk "${_GATE_FLAKE_MATCH:-}" \
+     '{ts: $ts, repo: $repo, lane: $lane, head_sha: $head, runner: $runner, rc: (($rc|tonumber?) // null), failing_ids: ($ids | split("\n") | map(select(length > 0))), first_error: $first, log_path: $logp, flake_match: $flk}' >> "$sd/gate_failures.jsonl" 2>/dev/null || true
+  if [ -f "$sd/gate_failures.jsonl" ] && [ "$(wc -l < "$sd/gate_failures.jsonl" 2>/dev/null | tr -d ' ')" -gt 2000 ] 2>/dev/null; then tail -n 1500 "$sd/gate_failures.jsonl" > "$sd/gate_failures.jsonl.tmp" 2>/dev/null && mv -f "$sd/gate_failures.jsonl.tmp" "$sd/gate_failures.jsonl" 2>/dev/null; fi
+  keep="${OVN_GATE_DIAG_KEEP:-200}"; case "$keep" in ''|*[!0-9]*) keep=200;; esac
+  ls -1t "$d"/*.json 2>/dev/null | tail -n +$((keep + 1)) | while IFS= read -r x; do rm -f "$x" 2>/dev/null; done
   return 0
 }
 # --- host-INFRA failure classification (2026-10-13, package reconcile-llm-resolve-gate, part B; OVN_HYG_INFRA_SKIP=off restores the old scoring) ----------------------------------
@@ -396,19 +503,71 @@ hyg_placeholder_landed() {   # <repo name> <repo path> <merge target>
   return 0
 }
 
+# q-gate-diag (2026-12-01): run_gate is a thin wrapper around the real gate body below. It returns the body's exit status UNCHANGED; on a failure (1; 2 = nothing to check is not a failure)
+# it asks hyg_gate_record to write the failure record. The recorder only writes files and can never alter the result (subshell, `|| true`, saved/restored rc).
+hyg_flake_match() {   # 0 = the failing step is gradle and EVERY failing id matches the known-flake table (state/known_flakes.txt, one ERE per line; default: NetworkModuleDispatcherTest only)
+  local tbl="${STATE_DIR:-}/known_flakes.txt" pats="" alt l
+  [ "${_GATE_STEP:-}" = "gradle test" ] && [ -n "${_GATE_REC_IDS:-}" ] || return 1
+  if [ -f "$tbl" ]; then pats="$(grep -vE '^[[:space:]]*(#|$)' "$tbl" 2>/dev/null)"; else pats='^NetworkModuleDispatcherTest > '; fi
+  [ -n "$pats" ] || return 1
+  alt="$(printf '%s\n' "$pats" | paste -sd'|' -)"
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    printf '%s\n' "$l" | grep -qE "$alt" 2>/dev/null || return 1
+  done <<< "$_GATE_REC_IDS"
+  return 0
+}
+hyg_gate_summary_line() {   # one `gate-fail ids=[N] first="..." log=<path>` line right after a failing gate (the capped narrative follows)
+  local _gf; _gf="$(printf '%s' "${_GATE_REC_FIRST:-${_GATE_FAIL_DETAIL:-}}" | hyg_rec_redact | tr -d '\n')"
+  log "  gate-fail step=\"${_GATE_STEP:-unknown}\" ids=[${_GATE_REC_IDS_N:-0}] first=\"$_gf\" log=${_GATE_REC_LOG:--}"
+  return 0
+}
 run_gate() {
+  local _rg_rc=0 _rg2=0 _fm _s_det _s_to _s_ih _s_ir _s_step
+  hyg_rec_reset || true
+  _hyg_run_gate_body "$@"; _rg_rc=$?
+  if [ "$_rg_rc" -ne 0 ] && [ "$_rg_rc" -ne 2 ]; then
+    if [ "$_rg_rc" -eq 1 ] && hyg_flake_match; then _GATE_FLAKE_MATCH="known-flake"; fi
+    ( hyg_gate_record "${1:-}" "${2:-}" "$_rg_rc" ) >/dev/null 2>&1 || true
+    [ "${OVN_GATE_DIAG:-on}" = off ] || hyg_gate_summary_line 2>/dev/null || true
+    # known-flake table: ONE rerun, only when every failing gradle test id is in the table. OVN_GATE_FLAKE_RERUN=off|shadow|enforce (default shadow: rerun + journal, the red result STANDS).
+    _fm="${OVN_GATE_FLAKE_RERUN:-shadow}"
+    if [ "$_rg_rc" -eq 1 ] && [ "$_fm" != off ] && [ "${HYGIENE_GATE_ONLY:-0}" != 1 ] && hyg_flake_match; then
+      _s_det="$_GATE_FAIL_DETAIL"; _s_to="$_GATE_TIMEOUT_HIT"; _s_ih="$_GATE_INFRA_HIT"; _s_ir="$_GATE_INFRA_RED"; _s_step="$_GATE_STEP"
+      log "  gate-flake: every failing id is a known flake ($_fm) - ONE rerun of the gate"
+      _hyg_run_gate_body "$@"; _rg2=$?
+      if [ "$_rg2" -eq 0 ]; then
+        log "  gate-flake-passed: the rerun is green ($_fm)$([ "$_fm" = enforce ] || echo '; shadow: the red result stands')"
+        [ -d "${STATE_DIR:-/nonexistent}" ] && echo "$(date '+%F %T') $(basename "${1:-repo}") ${FEAT:-?} mode=$_fm flake-passed ids=${_GATE_REC_IDS_N:-0}" >> "$STATE_DIR/gate_flake.log" 2>/dev/null
+        if [ "$_fm" = enforce ]; then _rg_rc=0; return 0; fi
+      else
+        log "  gate-flake-rerun-failed: the rerun is red too (rc=$_rg2) - the red result stands"
+        [ -d "${STATE_DIR:-/nonexistent}" ] && echo "$(date '+%F %T') $(basename "${1:-repo}") ${FEAT:-?} mode=$_fm flake-rerun-failed" >> "$STATE_DIR/gate_flake.log" 2>/dev/null
+      fi
+      _GATE_FAIL_DETAIL="$_s_det"; _GATE_TIMEOUT_HIT="$_s_to"; _GATE_INFRA_HIT="$_s_ih"; _GATE_INFRA_RED="$_s_ir"; _GATE_STEP="$_s_step"
+    fi
+  fi
+  return "$_rg_rc"
+}
+_hyg_run_gate_body() {
   local repo="$1" dir="$2" ran=0 rc=0
   _GATE_TIMEOUT_HIT=0; _GATE_FAIL_DETAIL=""; _GATE_INFRA_HIT=0; _GATE_INFRA_RED=0   # (_GATE_GUT_KEEP is NOT reset here: hyg_gut_keep replaces/removes the previous attempt's copy itself)
   # migration safety gate: multi-head + String-FK-to-uuid crash-loop prod (2026-09-03)
-  if [ -f "$HOME/overnight-queue/scripts/check_migrations.py" ] && \
-     ! python3 "$HOME/overnight-queue/scripts/check_migrations.py" "$dir" >/dev/null 2>&1; then
-    log "  gate: MIGRATION SAFETY FAILED"; return 1
+  if [ -f "$HOME/overnight-queue/scripts/check_migrations.py" ]; then
+    hyg_rec_begin "migration safety"; _mo="$(hyg_rec_tmp)"
+    python3 "$HOME/overnight-queue/scripts/check_migrations.py" "$dir" >"$_mo" 2>&1; _mrc=$?
+    hyg_rec_end "$_mrc" text "$_mo" || true; hyg_rec_rm "$_mo"
+    if [ "$_mrc" -ne 0 ]; then log "  gate: MIGRATION SAFETY FAILED"; return 1; fi
   fi
   # dep/import gate (2026-10-03): app must import in a clean venv built from requirements.txt alone (cached by hash;
   # UNVERIFIED/infra failure = pass). Fail-safe: lib absent = skip. OVN_DEP_GATE=off|shadow.
-  if [ -f "$HOME/overnight-queue/scripts/lib_dep_import_check.py" ] && \
-     ! _dg="$(python3 "$HOME/overnight-queue/scripts/lib_dep_import_check.py" clean-import --repo "$dir" 2>&1)"; then
-    log "  gate: DEP-IMPORT FAILED: $(printf '%s' "$_dg" | head -2 | tr '\n' ' ')"; return 1
+  if [ -f "$HOME/overnight-queue/scripts/lib_dep_import_check.py" ]; then
+    hyg_rec_begin "dep import gate"; _dg=""
+    _dgrc=0; _dg="$(python3 "$HOME/overnight-queue/scripts/lib_dep_import_check.py" clean-import --repo "$dir" 2>&1)" || _dgrc=$?
+    if [ "$_dgrc" -ne 0 ]; then
+      hyg_rec_text text "$_dg" || true; hyg_rec_end "$_dgrc" text || true
+      log "  gate: DEP-IMPORT FAILED: $(printf '%s' "$_dg" | head -2 | tr '\n' ' ')"; return 1
+    fi
   fi
   # stub-leak FLAG (r11, package stub; SHADOW): a non-test source file whose WHOLE content is the generated "Placeholder - the implement step fills this
   # in." marker means the pre-scout stub step's file was never filled and is about to be merged (and later promoted: 2026-10-11 iptv_apps main held a
@@ -463,7 +622,9 @@ run_gate() {
     ( cd "$pdir" && timeout "$TEST_TIMEOUT" bash -c 'npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund' ) >/dev/null 2>&1
     if [ -n "$hb" ]; then
       log "  gate: npm build in $pdir"
-      ( cd "$pdir" && timeout "$TEST_TIMEOUT" npm run build ) >/dev/null 2>&1; rc=$?
+      hyg_rec_begin "npm build" "dir=${pdir#"$dir"/}"; _no="$(hyg_rec_tmp)"
+      ( cd "$pdir" && timeout "$TEST_TIMEOUT" npm run build ) 2>&1 | hyg_rec_sink "$_no"; rc=${PIPESTATUS[0]}   # sink: bounded, never fails the build (no `> file` redirect in the child)
+      hyg_rec_end "$rc" text "$_no" || true; hyg_rec_rm "$_no"
       [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
       [ "$rc" -ne 0 ] && return 1
       ran=1
@@ -472,7 +633,10 @@ run_gate() {
     case "$pdir" in */vscode-extension|*/vscode-extension/*) ht="" ;; esac
     if [ -n "$ht" ]; then
       log "  gate: npm test in $pdir"
-      ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>/dev/null ) ; rc=$?
+      hyg_rec_begin "vitest (npm test)" "dir=${pdir#"$dir"/}"; _no="$(hyg_rec_tmp)"
+      if [ "$_no" = /dev/null ]; then ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>/dev/null ) ; rc=$?
+      else ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>/dev/null ) | tee -- "$_no" 2>/dev/null; rc=${PIPESTATUS[0]}; fi   # q-gate-diag: same stdout to the log, plus a copy for the failure record
+      hyg_rec_end "$rc" vitest "$_no" || true; hyg_rec_rm "$_no"
       [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
       # 2026-09-19 FIX: was "-gt 1", which let a real vitest test-failure exit
       # code of 1 (the normal "tests failed" exit status) slip through as
@@ -500,7 +664,9 @@ run_gate() {
       # lock file per repo so both paths serialize against each other, not just
       # themselves.
       _repo_name="$(basename "$repo")"
+      hyg_rec_begin "pytest" "dir=${wt_pkg#"$dir"/}"
       if ! acquire_lock "$STATE_DIR/${_repo_name}_verify.lock" 223 300 "${_repo_name}-branch-hygiene" log; then
+        _GATE_STEP_NOTE="venv lock contended past 300s"; hyg_rec_end 1 text || true
         log "  gate: pytest SKIPPED - venv lock contended past 300s wait (another verify pass is using it)"
         # Contention, not a red test - route through the SAME retry-once-on-infra-flake
         # path as a Gradle-daemon-crash/timeout (line ~419) rather than a hard fail, so
@@ -565,6 +731,7 @@ run_gate() {
         continue
       fi
       log "  gate: ./gradlew test in $gdir"
+      hyg_rec_begin "gradle test" "dir=${gdir#"$dir"/}"
       # 2026-09-19: also capture output to a tempfile (in addition to the normal
       # stream to the log) so we can detect the known "Gradle build daemon
       # disappeared unexpectedly" / AAPT2 "Idle daemon unexpectedly exit" infra
@@ -579,6 +746,7 @@ run_gate() {
       # ("Failed to exec spawn helper" after unattended-upgrades replaced the JDK under a live daemon held iptv_apps RED for 9 h). Still failing = INFRA-RED (g=4 below).
       ovn_gradle_run "$gdir" "$gradle_out" "$TEST_TIMEOUT"; rc=$?
       hyg_gate_cap gradle < "$gradle_out"
+      hyg_rec_end "$rc" gradle "$gradle_out" || true   # q-gate-diag: failing test names + tail (the file is removed just below)
       [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
       grep -qE "daemon (has disappeared|unexpectedly exit)|Gradle build daemon disappeared unexpectedly" "$gradle_out" && _GATE_TIMEOUT_HIT=1
       [ "$rc" -ne 0 ] && hyg_infra_text "$gradle_out" && _GATE_INFRA_HIT=1   # host storage exhaustion, not a red test (hyg_infra_decide)
@@ -600,6 +768,7 @@ run_gate() {
     # consecutive passes" with no failing test and a 4h hold took a manual log dive to explain. Log the first offending line and hand it to the streak alert.
     _gfirst="$(grep -E "SCRIPT ERROR|Parse Error|ERROR: Failed to load" "$gout" | grep -vE "has no resource loaders|Cannot call method '[^']*' on a null value|AudioStreamOggVorbis|base object of type 'Nil'|Attempted to free a RefCounted|Parameter .* is null" | head -1 | tr -s ' \t' ' ' | cut -c1-300)"
     if [ -n "$_gfirst" ]; then
+      hyg_rec_begin "godot import scan"; hyg_rec_end 1 text "$gout" || true
       log "  gate: godot --import scan FAILED: $_gfirst"
       _GATE_FAIL_DETAIL="godot import error: $_gfirst"
       hyg_gut_keep "$gout"; rm -f "$gout"; return 1   # reviewer fix: the import-scan trip keeps its output too
@@ -613,14 +782,17 @@ run_gate() {
       # battle.gd compile break. Scan for the load/compile-failure signatures.
       # (NOT bare "SCRIPT ERROR": vendored gut_loader.gd emits a benign one each run.)
       if _gfirst="$(gut_load_failure_line "$gout")" && [ -n "$_gfirst" ]; then
+        hyg_rec_begin "GUT load/compile scan"; hyg_rec_end 1 text "$gout" || true
         log "  gate: GUT load/compile scan FAILED: $_gfirst"
         _GATE_FAIL_DETAIL="GUT script failed to load/compile: $_gfirst"
         rm -f "$xml" "$gout"; return 1
       fi
       if [ ! -s "$xml" ] || ! gut_xml_green "$xml"; then
+        hyg_rec_begin "GUT (godot)"; hyg_rec_end 1 text "$gout" || true
         log "  GUT RED: $(gut_xml_summary "$xml")"
         _ftmp="$(mktemp 2>/dev/null)" && { { echo "--- GUT RED"; gut_xml_emit_fail_ids "$xml"; } > "$_ftmp" 2>/dev/null; _GATE_FAIL_DETAIL="$(hyg_fail_detail "$_ftmp")"; rm -f "$_ftmp"; }
         [ -n "$_GATE_FAIL_DETAIL" ] || _GATE_FAIL_DETAIL="GUT red (no failing test id in the junit report)"
+        _GATE_REC_IDS="$(gut_xml_emit_fail_ids "$xml" 2>/dev/null | sed -nE 's/^--- GUT-FAIL-ID: //p' | head -n 40)" || _GATE_REC_IDS=""; _GATE_REC_IDS_N="$(printf '%s' "$_GATE_REC_IDS" | grep -c .)" || _GATE_REC_IDS_N=0   # q-gate-diag
         hyg_infra_text "$gout" && _GATE_INFRA_HIT=1   # host storage exhaustion, not a red test (hyg_infra_decide)
         rm -f "$xml" "$gout"; return 1
       fi
@@ -637,7 +809,7 @@ run_gate() {
   # (bash -n is near-instant even across dozens of files) so always run, no touched-detection
   # needed.
   while IFS= read -r -d '' sh; do
-    if ! bash -n "$sh" 2>/dev/null; then log "  gate: bash -n FAILED for ${sh#"$dir"/}"; return 1; fi
+    if ! bash -n "$sh" 2>/dev/null; then hyg_rec_begin "bash -n" "file=${sh#"$dir"/}"; _GATE_REC_TAIL="$(bash -n "$sh" 2>&1 | tail -n 30 | cut -c1-400)" || true; hyg_rec_end 2 text || true; log "  gate: bash -n FAILED for ${sh#"$dir"/}"; return 1; fi
     ran=1
   done < <(find "$dir" -maxdepth 4 -type f -name "*.sh" -not -path "*/node_modules/*" -print0 2>/dev/null)
   # DOCKER — 2026-09-16 FIX: same audit that found the Swift/Kotlin gaps
@@ -657,7 +829,9 @@ run_gate() {
     # building it from its own dir failed in 1s on every pass (iptv_apps claude/feature red 14:30-18:40). Mirror Railway: root context + -f <rel>.
     _dctx="$ddir"; _df_arg="$(basename "$df")"
     if [ -f "$dir/railway.toml" ] && grep -qE "^[[:space:]]*dockerfilePath[[:space:]]*=[[:space:]]*\"$rel\"" "$dir/railway.toml"; then _dctx="$dir"; _df_arg="$rel"; fi
-    ( cd "$_dctx" && timeout 400 docker build -t "$imgtag" -f "$_df_arg" . ) >/dev/null 2>&1; rc=$?
+    _dcx="${_dctx#"$dir"}"; _dcx="${_dcx#/}"; hyg_rec_begin "docker build" "context=${_dcx:-.} dockerfile=$_df_arg"; _do="$(hyg_rec_tmp)"   # q-gate-diag: context relative to the worktree root (. = the repo root)
+    ( cd "$_dctx" && timeout 400 docker build -t "$imgtag" -f "$_df_arg" . ) 2>&1 | hyg_rec_sink "$_do"; rc=${PIPESTATUS[0]}   # sink: bounded, never fails the build
+    hyg_rec_end "$rc" text "$_do" || true; hyg_rec_rm "$_do"
     docker rmi "$imgtag" >/dev/null 2>&1
     [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
     [ "$rc" -ne 0 ] && return 1

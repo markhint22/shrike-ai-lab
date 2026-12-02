@@ -208,6 +208,11 @@ declare -F ovn_is_delete_intent >/dev/null 2>&1 || ovn_is_delete_intent(){ grep 
 # shellcheck source=scripts/lib_fixup_prompt.sh
 # 2026-10-02 (harness-X X3): fix-up prompts built from FACTS (the committed diff, failing ids + assertions), never the old "last change" wording.
 source "$SCRIPT_DIR/scripts/lib_fixup_prompt.sh" 2>/dev/null || { ovn_fixup_prompt(){ printf '%s\n\nThe following change was just committed. Ignore any example from your instructions (is_prime/sympy/mathweb).\n\n%s\n\n%s' "$1" "$4" "$5"; }; ovn_fixup_failure_facts(){ printf '%s' "${2:-}"; }; ovn_fixup_extra_files(){ :; }; }
+# q-gate-diag (2026-12-01): bounded ts-regression repair attempt (OVN_TS_REPAIR=off|shadow|on, default OFF). Lib absent = mode off, nothing changes.
+# shellcheck source=scripts/lib_aider_ignore.sh
+source "$SCRIPT_DIR/scripts/lib_aider_ignore.sh" 2>/dev/null || true
+# shellcheck source=scripts/lib_ts_repair.sh
+source "$SCRIPT_DIR/scripts/lib_ts_repair.sh" 2>/dev/null || { ovn_ts_repair_mode(){ echo off; }; }
 # shellcheck source=scripts/lib_build_break_park.sh
 source "$SCRIPT_DIR/scripts/lib_build_break_park.sh" 2>/dev/null || ovn_bb_escalate(){ return 0; }
 # shellcheck source=scripts/lib_run_integrity.sh
@@ -2268,6 +2273,10 @@ STUB
     # localization beats context-stuffing). Was unset for 5/7 repos -> tiny scaled default.
     if [ -z "$map_tokens" ] || [ "$map_tokens" = "null" ]; then map_tokens="${OVN_MAP_TOKENS:-3072}"; fi
     AIDER_BASE_ARGS+=(--map-tokens "$map_tokens")
+    # q-gate-diag (2026-12-01): OVN_AIDER_IGNORE_PROGRESS=on keeps OVERNIGHT_PROGRESS.md out of aider's chat (a 548k-token auto-add killed an iptv cycle). Default off; lib absent = nothing.
+    if declare -F ovn_aider_ignore_args >/dev/null 2>&1; then
+      while IFS= read -r _ovn_ai_a; do [ -n "$_ovn_ai_a" ] && AIDER_BASE_ARGS+=("$_ovn_ai_a"); done < <(ovn_aider_ignore_args "$PWD" "$SCRIPT_DIR/state")
+    fi
 
     full_prompt="${prompt}${STANDARDS_SUFFIX}"
 
@@ -3569,12 +3578,65 @@ $(ovn_udiff_nudge_text)"
             _ovn_ts_errs="$(printf '%s\n' "$TSC_OUT" | grep -E 'error TS[0-9]' | head -2 | tr '\n' '|' | cut -c1-300)"
             echo "$(date '+%F %T') $repo id=$id added=${_ovn_ts_add:-?} would-attempt=$([ -n "$_ovn_ts_add" ] && [ "$_ovn_ts_add" -le "${OVN_TS_FIXUP_MAX_ADDED:-3}" ] && echo yes || echo no) errors=${_ovn_ts_errs}" >> "$SCRIPT_DIR/state/ts_fixup_shadow.log" 2>/dev/null
           fi
+          # q-gate-diag (2026-12-01): ONE bounded repair attempt before the revert, only with OVN_TS_REPAIR=on (default off; =shadow journals the decision to state/ts_repair.log and calls nothing).
+          # Targets: net-new error count <= OVN_TS_REPAIR_MAX_ADDED (3) and error lines that sit in files this commit touched; caps: 1 attempt per item per day, OVN_TS_REPAIR_TIMEOUT (240 s),
+          # OVN_TS_REPAIR_DAY_SECS (1800 GPU-s per day). Kept ONLY when the attempt made a commit, the ratchet is clean again and the verify is not red; every other outcome = the revert below.
+          # >>> ts-repair-block (test_q_ts_repair.sh extracts and runs this block)
+          _ovn_ts_rep=0
+          if [ "$(ovn_ts_repair_mode)" != off ]; then
+            _ovn_ts_mode="$(ovn_ts_repair_mode)"
+            _ovn_ts_dec="$(ovn_ts_repair_decide "${_ovn_ts_add:-}" "$repo" "$id" "$SCRIPT_DIR/state")"
+            _ovn_ts_el="$(printf '%s\n' "$TSC_OUT" | ovn_ts_repair_errors "$BEFORE_SHA" "$AFTER_SHA")"
+            if [ "${_ovn_ts_dec%% *}" != ok ]; then
+              ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" "$_ovn_ts_mode" "${_ovn_ts_dec#skip }" "${_ovn_ts_add:-?}"
+            elif [ -z "$_ovn_ts_el" ]; then
+              ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" "$_ovn_ts_mode" "no-target-in-touched-files" "${_ovn_ts_add:-?}"
+            elif [ "$_ovn_ts_mode" = shadow ]; then
+              ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" shadow ok "${_ovn_ts_add:-?}" "timeout=${_ovn_ts_dec#ok } would-feed=$(printf '%s\n' "$_ovn_ts_el" | wc -l | tr -d ' ') error line(s)"
+            else
+              _ovn_ts_fa=(); for _ovn_tf in $(printf '%s\n' "$_ovn_ts_el" | ovn_ts_repair_files "$BEFORE_SHA" "$AFTER_SHA" "${max_files:-4}"); do _ovn_ts_fa+=(--file "$_ovn_tf"); done
+              _ovn_ts_pre="$AFTER_SHA"
+              ovn_phase fixup start
+              ovn_ts_repair_run "${_ovn_ts_dec#ok }" "$repo" "$id" "$BEFORE_SHA" "$AFTER_SHA" "$_ovn_ts_el" "$task_log" -- "${AIDER_BASE_ARGS[@]}" "${_ovn_ts_fa[@]}"; _ovn_ts_rc=$?
+              ovn_phase fixup end
+              if [ "$_ovn_ts_rc" -eq 0 ]; then
+                AFTER_SHA="$(git rev-parse HEAD)"; _ovn_land_sha="$AFTER_SHA"
+                TSC_OUT="$(bash "$SCRIPT_DIR/scripts/ovn_tsc_gate.sh" "$(pwd)" "$SCRIPT_DIR/state/tsc_baseline" "$repo" "$BEFORE_SHA" "$AFTER_SHA" 2>&1)"
+                [ -n "$TSC_OUT" ] && echo "$TSC_OUT" >> "$task_log"
+                if echo "$TSC_OUT" | grep -q "TSC-RATCHET-REGRESSION"; then
+                  ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on still-red "${_ovn_ts_add:-?}"
+                else
+                  VERIFY_RESULT="$(run_repo_verification)"
+                  if [ "$VERIFY_RESULT" = "fail" ]; then
+                    ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on verify-red "${_ovn_ts_add:-?}"
+                  elif [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+                    # review 2026-12-01: an attempt that leaves tracked edits uncommitted is not a clean repair - the old revert below resets the tree
+                    ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on dirty-tree "${_ovn_ts_add:-?}"
+                  else
+                    # review 2026-12-01: the repair must not undo the item (net-zero / most added lines deleted / tests lost), exactly like the build-gate and Tier-2 fix-ups (lib_fixup.sh)
+                    if declare -F ovn_fixup_integrity_gate >/dev/null 2>&1 && ! ovn_fixup_integrity_gate tsrepair "$BEFORE_SHA" "${_ovn_main_sha:-$_ovn_ts_pre}" "$task_log" "$id"; then
+                      ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on undid-item "${_ovn_ts_add:-?}"
+                      echo "$OVN_FXI_STATUS"; return
+                    fi
+                    _ovn_ts_rep=1
+                    ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on repaired "${_ovn_ts_add:-?}"
+                    echo "--- TS-REPAIR: the attempt cleared the ratchet and the verify is not red - keeping the commit instead of reverting ---" >> "$task_log"
+                  fi
+                fi
+              else
+                ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" on "$([ "$_ovn_ts_rc" -eq 4 ] && echo no-aider || echo no-change)" "${_ovn_ts_add:-?}"
+              fi
+            fi
+          fi
+          if [ "$_ovn_ts_rep" != 1 ]; then
           echo "--- TS-RATCHET: commit raised type errors above baseline — reverting to ${BEFORE_SHA} ---" >> "$task_log"
           git reset --hard "$BEFORE_SHA" --quiet
           git clean -fd --quiet 2>/dev/null
           emit_alert warn "$id" "ts-ratchet reverted a commit that introduced net-new TypeScript errors"
           echo "reverted(ts-regression)"
           return
+          fi
+          # <<< ts-repair-block
         fi
       fi
 
