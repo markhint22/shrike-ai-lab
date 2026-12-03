@@ -1,0 +1,10 @@
+diff --git a/backend/tests/test_test_hygiene.py b/backend/tests/test_test_hygiene.py
+index a1ca845e..7387a907 100644
+--- a/backend/tests/test_test_hygiene.py
++++ b/backend/tests/test_test_hygiene.py
+@@ -55,2 +55,5 @@ REMOVED_DEAD_MODULES = [
+     "utils/tier.py",
++    # 2026-12-03: landed by the fleet with no importer except their own tests.
++    "services/event_days_group.py",
++    "utils/event_days.py",
+ ]

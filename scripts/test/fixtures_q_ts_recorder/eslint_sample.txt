@@ -1,0 +1,9 @@
+
+/tmp/x/src/views/Foo.vue
+  12:5  warning  Unexpected console statement  no-console
+  14:9  error  'foo' is assigned a value but never used  @typescript-eslint/no-unused-vars
+
+/tmp/x/src/utils/bar.ts
+  3:1  error  Unexpected var, use let or const instead  no-var
+
+✖ 3 problems (2 errors, 1 warning)

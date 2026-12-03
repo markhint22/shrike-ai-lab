@@ -1,0 +1,9 @@
+diff --git a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+index 3363e6a0..0b32dbd9 100644
+--- a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
++++ b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+@@ -7,3 +7,3 @@ import es from '../locales/es'
+ const I18N_DIR = resolve(__dirname, '..')
+-const ALLOWED_TOP_LEVEL = new Set(['index.ts', 'locales', '__tests__'])
++const ALLOWED_TOP_LEVEL = new Set(['index.ts', 'documentLanguage.ts', 'locales', '__tests__'])
+ 

@@ -1,0 +1,16 @@
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90m/tmp/x[39m
+
+ [33m❯[39m src/b.test.ts [2m ([22m[2m0 test[22m[2m)[22m
+ [33m❯[39m src/a.test.ts [2m ([22m[2m3 tests[22m [2m|[22m [31m2 failed[39m[2m)[22m[90m 56[2mms[22m[39m
+[31m   [33m❯[31m src/a.test.ts[2m > [22msuite[2m > [22mcase one[39m
+[31m     → expected 1 to be 2 // Object.is equality[39m
+[31m   [33m❯[31m src/a.test.ts[2m > [22msuite[2m > [22mslow[39m
+[31m     → Test timed out in 50ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+
+[2m Test Files [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[1m[32m1 passed[39m[22m[90m (3)[39m
+[2m   Start at [22m 08:20:10
+[2m   Duration [22m 246ms[2m (transform 29ms, setup 0ms, collect 16ms, tests 56ms, environment 0ms, prepare 109ms)[22m
+

@@ -65,6 +65,15 @@ ovn_ts_repair_errors() {   # <before> <after>; stdin = tsc gate output
   grep -E 'error TS[0-9]' | T="$touched" awk 'BEGIN{n=split(ENVIRON["T"],a,"\n")} {p=$0; sub(/\(.*/,"",p); sub(/:[0-9]+:[0-9]+.*/,"",p); for(i=1;i<=n;i++){t=a[i]; if(t==p || (length(t)>length(p) && substr(t,length(t)-length(p))=="/" p)){print; break}}}' | head -n 12
 }
 
+ovn_ts_repair_only2307() {   # stdin = tsc output / error lines; rc 0 when there is at least one `error TS` line and EVERY one is TS2307 (missing module = an orphan test item, q-ts-recorder 2026-12-03)
+  [ "${OVN_TS_2307_EXCLUDE:-on}" = off ] && return 1
+  # review 2026-12-03: ovn_tsc_gate.sh prints only the FIRST 12 error lines of the whole type-check (pre-existing errors included) after a header `type errors B -> C (this commit added N ...)`.
+  # A sample that is all TS2307 proves nothing when C counts more errors than were printed (a net-new TS2322 can sit past line 12): then it is NOT an only-TS2307 revert. No header = bare lines, judged as given.
+  awk '/error TS[0-9]+/ { n++; if ($0 !~ /error TS2307:/) o++ }
+       /type errors [0-9]+ -> [0-9]+/ { if (match($0, /type errors [0-9]+ -> [0-9]+/)) { h = substr($0, RSTART, RLENGTH); sub(/.*-> /, "", h); c += h; hn++ } }
+       END { exit !(n > 0 && o == 0 && (hn == 0 || n >= c)) }'
+}
+
 ovn_ts_repair_files() {   # <before> <after> <max>; stdin = error lines
   local before="${1:-}" after="${2:-HEAD}" max="${3:-4}" touched p t seen=0 out="" l
   touched="$(git diff --name-only "$before" "$after" 2>/dev/null | grep -E '\.(ts|tsx|vue)$')"

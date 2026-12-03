@@ -1,0 +1,8 @@
+diff --git a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+index 1..2 100644
+--- a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
++++ b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+@@ -5,3 +5,3 @@ import es from '../locales/es'
+-const SUBJECT_NAME = 'old title'
++const SUBJECT_NAME = 'new title'
+ 

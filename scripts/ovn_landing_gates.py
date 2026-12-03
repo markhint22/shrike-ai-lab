@@ -454,6 +454,48 @@ def check_gut_ghost(diff_files, post_text=None):
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------
+# B11 guard-allowlist-widen (2026-12-03, q-ts-recorder, SHADOW ONLY): a diff whose ONLY change to a guard/hygiene/allow-list test is ADDED list entries (no removed line, no
+# added assertion) and an added entry names a file that exists in the directory the guard protects. iptv_apps 12-02: strayLocaleFiles.test.ts went from 3 allowed names to 26
+# over 11 commits to "allow" the stray src/i18n/documentLanguage.ts instead of deleting it. Narrow on purpose: the file name must look like a guard test, every added line must
+# be a bare list entry, and the entry must resolve to a real file under the guarded directory.
+# ----------------------------------------------------------------------------------------------------------------------------------------------------------
+
+GUARD_NAME_RE = re.compile(r"(hygiene|stray|guard|allow[-_]?list|whitelist|REMOVED_DEAD|forbidden|orphan)", re.I)
+GUARD_LOOSEN_RE = re.compile(r"(allow|whitelist|ignore|exempt|except|exclude|permitted|\.filter\()", re.I)
+GUARD_STRUCT_RE = re.compile(r"(\bexpect\s*\(|\bassert\b|\.to(Equal|Be|Have|Throw|Match|Contain)|\bit\s*\(|\btest\s*\(|\bdescribe\s*\(|\bdef\s+test_)")
+LIT_RE = re.compile(r"""(['"`])([^'"`\n]{1,80})\1""")
+
+
+def check_guard_allowlist_widen(diff_files, exists_fn=None):
+    """A hunk of a guard-named test that removes no assertion/test structure, touches an allow/ignore/filter line and ADDS a string literal that line did not carry."""
+    out = []
+    for fd in diff_files:
+        base = os.path.basename(fd.path or "")
+        if fd.is_new or fd.is_deleted or not is_test_path(fd.path) or not GUARD_NAME_RE.search(base):
+            continue
+        for h in fd.hunks:
+            rem = [t for _, t in h["rem"]]
+            add = [(ln, t) for ln, t in h["add"]]
+            if not add or any(GUARD_STRUCT_RE.search(t) for t in rem):
+                continue
+            if any(GUARD_STRUCT_RE.search(t) and not t.strip().startswith(("//", "#")) and re.search(r"\b(it|test|describe)\s*\(|def\s+test_|\bexpect\s*\(|\bassert\b", t) and not GUARD_LOOSEN_RE.search(t) for _, t in add):
+                continue   # the hunk adds assertions / tests of its own: a normal test edit, not a pure loosening
+            # review 2026-12-03: allow/except/ignore wording counts only in CODE lines. gitlark b4a76a67 (a normal addition to REMOVED_DEAD_MODULES, a tightening) was flagged because its added
+            # COMMENT said "no importer except their own tests".
+            if not any(GUARD_LOOSEN_RE.search(t) for t in rem + [t for _, t in add] if not t.lstrip().startswith(("//", "#", "/*", "*"))):
+                continue
+            old = set(m.group(2) for t in rem for m in LIT_RE.finditer(t))
+            new = [(ln, m.group(2)) for ln, t in add for m in LIT_RE.finditer(t) if m.group(2) not in old]
+            if not new:
+                continue
+            ln, v = new[0]
+            out.append({"rule": "guard-allowlist-widen", "sev": "FLAG", "file": fd.path, "line": ln, "token": v, "snip": v,
+                        "msg": "guard test %s was loosened (new allowed/ignored literal %r, no assertion removed): fix the thing the guard flags instead of widening the guard" % (fd.path, v)})
+            break
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------------------------------
 # B3 repair may not add a route
 # ----------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -1304,6 +1346,10 @@ def analyse(diff_text, desc="", item="", kind="step", files="", post_text=None, 
     res["editor-leak-diff"] = [f for f in _b0d if f["rule"] == "editor-leak-diff"]
     res["editor-leak-diff-pair"] = [f for f in _b0d if f["rule"] == "editor-leak-diff-pair"]   # the Hello->Hey word pair: no corpus events yet, stays SHADOW whatever the token rule does
     res["gut-ghost-test"] = check_gut_ghost(fds, post_text)   # post_text = concatenated post image of the touched files: a `_test_x()` that some line calls is a helper, not a ghost
+    try:   # review 2026-12-03: main() turns ANY exception into {"findings": []}, which would silence the ENFORCED rules above for this diff; a shadow-only rule must never be able to do that
+        res["guard-allowlist-widen"] = check_guard_allowlist_widen(fds, (lambda pth: os.path.isfile(os.path.join(repo, pth))) if repo else None)   # q-ts-recorder B11, SHADOW ONLY (the shell maps unknown rules to shadow)
+    except Exception:  # noqa: BLE001
+        res["guard-allowlist-widen"] = []
     res["dup-test"] = check_dup_tests(fds, (lambda pth: (git(repo, "show", "%s:%s" % (head, pth)) if head != "WORKTREE" else _read(os.path.join(repo, pth)))) if (repo and head) else None)
     res["repair-new-route"] = check_repair_routes(fds) if kind == "repair" else []
     res["test-item-src-edit"] = check_test_item_scope(fds, item, desc, files)

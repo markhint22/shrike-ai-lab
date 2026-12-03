@@ -16,6 +16,7 @@
 #   OVN_Z3_TEST_SRC       B4  test-item-src-edit   a test-creation item may not touch non-test source
 #   OVN_Z3_CALL_DROP      B5  call-dropped         FLAG ONLY: `enforce` is accepted but behaves as shadow (a heuristic, never a veto)
 #   (Z7, 2026-11-09: B7 also reports polarity-flip / status-flip-src / literal-swap / assertion-deleted / orphan-assert-deleted, each with src_changed + tier strong|weak; OVN_Z7_ASSERT_RECALL=off drops them)
+#   OVN_Z3_GUARD_WIDEN    B11 guard-allowlist-widen  SHADOW ONLY (q-ts-recorder): a guard/hygiene test that only gained allow-list entries naming an existing file of the guarded dir (default shadow; off drops it)
 #   OVN_Z3_ASSERT_WEAKEN  B7  assert-weaken       FLAG ONLY (Z5): a test diff removed a negative assert / flipped 4xx->2xx / compare->`is not None` / duplicated a positive assert / deleted parametrize cases; `enforce` behaves as shadow
 #   OVN_Z3_LANDING_CAP    B6  landing-cap          item landed >= OVN_Z3_LANDING_CAP_N (3) times in OVN_Z3_LANDING_CAP_H (24) h, keyed on the item LINE hash -> park (AUTO-SKIP)
 #   OVN_Z3_EDITOR_LEAK    B0  editor-example-leak  aider's built-in "Change the greeting to be more casual" example replayed by the editor (root cause of Hey/Yo/Buzz copy)
@@ -132,6 +133,7 @@ z3_step_gate() {
       editor-leak-diff) mode="$(_z3_b0d_mode)";;   # q-wave2 flip: ENFORCE by default (token kind); OVN_Z3_EDITOR_LEAK=shadow or OVN_Z3_B0_DIFF=shadow reverts
       editor-leak-diff-pair) mode="$(_z3_mode OVN_Z3_B0_DIFF)"; [ "$mode" = enforce ] && mode=shadow;;   # the word pair never enforces (no corpus events)   # q-wave2: diff-based B0 variant, SHADOW ONLY (the log-sentence B0 stays as is)
       gut-ghost-test) mode="$(_z3_mode OVN_Z3_GUT_GHOST)"; [ "$mode" = enforce ] && mode=shadow;;   # q-wave2: `func _test_x` is never run by GUT; SHADOW ONLY
+      guard-allowlist-widen) mode="$(_z3_mode OVN_Z3_GUARD_WIDEN)"; [ "$mode" = enforce ] && mode=shadow;;   # q-ts-recorder: SHADOW ONLY (11 iptv commits widened strayLocaleFiles.test.ts); OVN_Z3_GUARD_WIDEN=off drops it
       dup-test) mode="$(_z3_mode OVN_Z3_DUP_TEST)"; [ "$mode" = enforce ] && mode=shadow;;   # q-verify-speed: heuristic for the test-file coverage gap, never a veto
       *) mode=shadow;;
     esac

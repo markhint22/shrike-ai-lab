@@ -1,0 +1,4 @@
+npm WARN deprecated foo@1.0.0: gone
+
+(node:9) ExperimentalWarning: x
+Something unexpected happened near the parser

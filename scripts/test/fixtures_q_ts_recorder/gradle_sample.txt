@@ -1,0 +1,9 @@
+> Task :app:compileDebugKotlin
+e: file:///tmp/x/app/src/main/java/Foo.kt:12:5 Unresolved reference: bar
+> Task :app:testDebugUnitTest FAILED
+FooTest > bar FAILED
+    java.lang.AssertionError at FooTest.kt:20
+FAILURE: Build failed with an exception.
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///tmp/x/report/index.html

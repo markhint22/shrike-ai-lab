@@ -1,0 +1,10 @@
+diff --git a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+index 758c8775..dea930e5 100644
+--- a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
++++ b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+@@ -21,3 +21,4 @@ describe('i18n directory hygiene', () => {
+   it('has no files outside index.ts, locales/ and __tests__/', () => {
+-    const extra = readdirSync(I18N_DIR).filter((n) => !ALLOWED_TOP_LEVEL.has(n) && !n.startsWith('.'))
++    const isAllowed = (n: string) => ALLOWED_TOP_LEVEL.has(n) || n.endsWith('.test.ts') || n.endsWith('.test.js')
++    const extra = readdirSync(I18N_DIR).filter((n) => !isAllowed(n) && !n.startsWith('.'))
+     expect(extra).toEqual([])

@@ -189,8 +189,8 @@ hyg_fail_detail() {   # <file with gate output or GUT-FAIL-ID lines> -> one line
 # of that step, the docker build context + Dockerfile arg, the tip sha - to state/gate_fail_detail/<repo>-<lane>-<utc ts>.json (newest OVN_GATE_DIAG_KEEP=200 kept) and to the rolling
 # state/gate_fail_last_<repo>.json. ovn_gate_red_report.py prints the cause from these. It ONLY writes files: every call is wrapped (subshell + `|| true`), uses ${var:-} for every
 # expansion, and the wrapper returns the body's own exit status untouched. OVN_GATE_DIAG=off disables (and stops the extra temp files); DRY_RUN=1 and the HYGIENE_GATE_ONLY probe never write.
-_GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0=0; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""
-hyg_rec_reset() { _GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0="$SECONDS"; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""; return 0; }
+_GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0=0; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_FIRST_FB=0; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""
+hyg_rec_reset() { _GATE_STEP=""; _GATE_STEP_RC=""; _GATE_STEP_T0="$SECONDS"; _GATE_STEP_DUR=0; _GATE_STEP_CTX=""; _GATE_STEP_NOTE=""; _GATE_REC_IDS=""; _GATE_REC_IDS_N=0; _GATE_REC_TAIL=""; _GATE_REC_FIRST=""; _GATE_REC_FIRST_FB=0; _GATE_REC_LOG=""; _GATE_FLAKE_MATCH=""; return 0; }
 hyg_rec_begin() { hyg_rec_reset; _GATE_STEP="${1:-}"; _GATE_STEP_CTX="${2:-}"; return 0; }   # <step name> [context]
 hyg_rec_tmp() {   # a temp file for a step whose output used to be discarded; /dev/null when diagnostics are off or mktemp fails (the step then behaves exactly as before)
   local t=""
@@ -225,9 +225,20 @@ hyg_rec_cap() {   # <kind pytest|vitest|gradle|text> <output file>: fill _GATE_R
     gradle) _GATE_REC_IDS="$(grep -aE ' FAILED$' "$f" 2>/dev/null | grep -avE '^(> Task|FAILURE|Execution failed)' | sed -E 's/ FAILED$//' | awk '!s[$0]++' | cut -c1-300)";;
     *) _GATE_REC_IDS="";;
   esac
+  _GATE_REC_FIRST="$(grep -a -m1 -E '^E  |Traceback|ImportError|ModuleNotFoundError|AssertionError|error TS[0-9]+|Cannot find module|COPY failed|MULTIPLE HEADS|SCRIPT ERROR' "$f" 2>/dev/null | sed "s/${esc}\[[0-9;]*[A-Za-z]//g" | cut -c1-300)" || _GATE_REC_FIRST=""
+  # q-ts-recorder (2026-12-03): the old patterns found nothing in vitest's stdout (iptv_apps 12-02: 7 red gates, ids=[] first=""). Fill ONLY what is still empty from
+  # ovn_gate_extract.py (vitest ❯ / FAIL / coverage-threshold, tsc, eslint, gradle, docker, first non-warning line). OVN_GATE_EXTRACT=off restores the old result.
+  if [ "${OVN_GATE_EXTRACT:-on}" != off ] && { [ "$k" = vitest ] || [ -z "$_GATE_REC_IDS" ] || [ -z "$_GATE_REC_FIRST" ]; } && [ -f "${SCRIPT_DIR:-/nonexistent}/scripts/ovn_gate_extract.py" ]; then
+    local _x _xf _xi _xt="" _xfb=0; type -P timeout >/dev/null 2>&1 && _xt="timeout 20"
+    _x="$(OVN_GX_MARK=1 $_xt python3 -I "$SCRIPT_DIR/scripts/ovn_gate_extract.py" "$k" "$f" 2>/dev/null)" || _x=""
+    _xf="$(printf '%s\n' "$_x" | head -n 1)"; _xi="$(printf '%s\n' "$_x" | tail -n +2)"
+    # review 2026-12-03: a first line the extractor only guessed (first non-warning line, marked with \x1f) must not outrank _GATE_FAIL_DETAIL on the gate-fail log line (GUT/xlite: "Godot Engine v4..." replaced "GUT script failed to load/compile: ...")
+    case "$_xf" in $'\037'*) _xf="${_xf#?}"; _xfb=1;; esac
+    [ -n "$_GATE_REC_FIRST" ] || { _GATE_REC_FIRST="$_xf"; _GATE_REC_FIRST_FB="$_xfb"; }
+    if [ -n "$_xi" ] && { [ -z "$_GATE_REC_IDS" ] || [ "$k" = vitest ]; }; then _GATE_REC_IDS="$_xi"; fi   # vitest: the extractor's ids win (file-level FAIL lines lose their trailing [ file ] and the stdout/stderr duplicates collapse)
+  fi
   _GATE_REC_IDS_N="$(printf '%s' "$_GATE_REC_IDS" | grep -c . 2>/dev/null)" || _GATE_REC_IDS_N=0
   _GATE_REC_IDS="$(printf '%s\n' "$_GATE_REC_IDS" | head -n 500)"   # the per-run record keeps 40, state/gate_failures.jsonl up to 500
-  _GATE_REC_FIRST="$(grep -a -m1 -E '^E  |Traceback|ImportError|ModuleNotFoundError|AssertionError|error TS[0-9]+|Cannot find module|COPY failed|MULTIPLE HEADS|SCRIPT ERROR' "$f" 2>/dev/null | sed "s/${esc}\[[0-9;]*[A-Za-z]//g" | cut -c1-300)" || _GATE_REC_FIRST=""
   return 0
 }
 hyg_rec_end() {   # <rc> <kind> [output file]: stamp the step's exit code + duration; on a failure harvest ids/tail from the file
@@ -518,8 +529,12 @@ hyg_flake_match() {   # 0 = the failing step is gradle and EVERY failing id matc
   return 0
 }
 hyg_gate_summary_line() {   # one `gate-fail ids=[N] first="..." log=<path>` line right after a failing gate (the capped narrative follows)
-  local _gf; _gf="$(printf '%s' "${_GATE_REC_FIRST:-${_GATE_FAIL_DETAIL:-}}" | hyg_rec_redact | tr -d '\n')"
-  log "  gate-fail step=\"${_GATE_STEP:-unknown}\" ids=[${_GATE_REC_IDS_N:-0}] first=\"$_gf\" log=${_GATE_REC_LOG:--}"
+  local _gf _gsrc; _gsrc="${_GATE_REC_FIRST:-${_GATE_FAIL_DETAIL:-}}"
+  [ "${_GATE_REC_FIRST_FB:-0}" = 1 ] && [ -n "${_GATE_FAIL_DETAIL:-}" ] && _gsrc="$_GATE_FAIL_DETAIL"
+  _gf="$(printf '%s' "$_gsrc" | hyg_rec_redact | tr -d '\n')"
+  local _gt=""   # q-ts-recorder: the first three ids ride on the line (redacted, one line) so the log alone names the failing test
+  [ "${_GATE_REC_IDS_N:-0}" -gt 0 ] 2>/dev/null && _gt="$(printf '%s\n' "${_GATE_REC_IDS:-}" | grep . | head -n 3 | hyg_rec_redact | paste -sd'|' - | cut -c1-400 | tr -d '"')"
+  log "  gate-fail step=\"${_GATE_STEP:-unknown}\" ids=[${_GATE_REC_IDS_N:-0}]${_gt:+ top=\"$_gt\"} first=\"$_gf\" log=${_GATE_REC_LOG:--}"
   return 0
 }
 run_gate() {
@@ -634,9 +649,11 @@ _hyg_run_gate_body() {
     if [ -n "$ht" ]; then
       log "  gate: npm test in $pdir"
       hyg_rec_begin "vitest (npm test)" "dir=${pdir#"$dir"/}"; _no="$(hyg_rec_tmp)"
+      _ne="$(hyg_rec_tmp)"   # q-ts-recorder: vitest prints its FAIL summary and the coverage-threshold ERROR on stderr, which the gate discards; keep it for the record only (never to the log)
       if [ "$_no" = /dev/null ]; then ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>/dev/null ) ; rc=$?
-      else ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>/dev/null ) | tee -- "$_no" 2>/dev/null; rc=${PIPESTATUS[0]}; fi   # q-gate-diag: same stdout to the log, plus a copy for the failure record
-      hyg_rec_end "$rc" vitest "$_no" || true; hyg_rec_rm "$_no"
+      else ( cd "$pdir" && CI=1 timeout "$TEST_TIMEOUT" npm test --silent -- --run 2>"$_ne" ) | tee -- "$_no" 2>/dev/null; rc=${PIPESTATUS[0]}   # q-gate-diag: same stdout to the log, plus a copy for the failure record
+        [ "$_ne" != /dev/null ] && [ -s "$_ne" ] && { head -c 2000000 "$_ne" >> "$_no" 2>/dev/null || true; }; fi
+      hyg_rec_end "$rc" vitest "$_no" || true; hyg_rec_rm "$_no"; hyg_rec_rm "$_ne"
       [ "$rc" -eq 124 ] && _GATE_TIMEOUT_HIT=1
       # 2026-09-19 FIX: was "-gt 1", which let a real vitest test-failure exit
       # code of 1 (the normal "tests failed" exit status) slip through as

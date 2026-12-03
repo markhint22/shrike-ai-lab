@@ -154,6 +154,42 @@ rm -rf "${SD:?}"/*; mkrepo; B="$(cat "$T/base")"; A="$(cat "$T/after")"; : > "$T
 W_OUT="$( cd "$T/r" && export OVN_TS_REPAIR=on AIDER_MODE=commit PATH="$BIN:$PATH"; BEFORE_SHA="$B"; AFTER_SHA="$A"; repo=/x/r; id=item8; task_log="$T/task.log"; _ovn_land_sha="$A"; max_files=2; _ovn_ts_add=1; TSC_OUT="TSC-RATCHET-REGRESSION x (this commit added 1)
 src/b.ts(9,1): error TS2304: elsewhere"; f(){ source "$BLOCK"; echo KEPT; }; f 2>/dev/null; echo "head=$(git rev-parse HEAD)" )"
 ok "wiring ON: errors only in files the commit did not touch -> no attempt (journal no-target-in-touched-files), reverted" "$(printf '%s\n' "$W_OUT" | grep -q 'reverted(ts-regression)' && [ ! -s "$T/aider.log" ] && grep -q 'decision=no-target-in-touched-files' "$SD/ts_repair.log" && echo 1 || echo 0)"
+# q-ts-recorder (2026-12-03): TS2307-only (missing module = an orphan test item) is never repairable by editing the test: no attempt, journal says why
+. "$LIB"
+ok "lib only2307: all-TS2307 output is recognised" "$(printf 'x.ts(2,30): error TS2307: Cannot find module "../a"\n' | ovn_ts_repair_only2307 && echo 1 || echo 0)"
+ok "lib only2307: a mix with TS2322 is NOT excluded" "$(printf 'x.ts(2,30): error TS2307: nope\ny.ts(1,1): error TS2322: bad\n' | ovn_ts_repair_only2307 && echo 0 || echo 1)"
+ok "lib only2307: no error lines is NOT excluded" "$(printf 'TSC-RATCHET-OK\n' | ovn_ts_repair_only2307 && echo 0 || echo 1)"
+ok "lib only2307: OVN_TS_2307_EXCLUDE=off disables it" "$(printf 'x.ts(2,30): error TS2307: nope\n' | OVN_TS_2307_EXCLUDE=off ovn_ts_repair_only2307 && echo 0 || echo 1)"
+rm -rf "${SD:?}"/*; mkrepo; B="$(cat "$T/base")"; A="$(cat "$T/after")"; : > "$T/aider.log"
+W_OUT="$( cd "$T/r" && export OVN_TS_REPAIR=on AIDER_MODE=commit PATH="$BIN:$PATH"; BEFORE_SHA="$B"; AFTER_SHA="$A"; repo=/x/r; id=item9; task_log="$T/task.log"; _ovn_land_sha="$A"; max_files=2; _ovn_ts_add=1; TSC_OUT="TSC-RATCHET-REGRESSION x (this commit added 1)
+web/src/a.ts(1,1): error TS2307: Cannot find module '../useThing' or its corresponding type declarations."; f(){ source "$BLOCK"; echo KEPT; }; f 2>/dev/null; echo "head=$(git rev-parse HEAD)" )"
+ok "wiring ON + only TS2307 in a touched file: NO aider call, reverted, journal only-ts2307-orphan-test" "$(printf '%s\n' "$W_OUT" | grep -q 'reverted(ts-regression)' && [ ! -s "$T/aider.log" ] && grep -q 'decision=only-ts2307-orphan-test' "$SD/ts_repair.log" && echo 1 || echo 0)"
+# the shadow journal row (ts_fixup_shadow.log) says would-attempt=no for TS2307-only reverts (the old journal said yes for 24 of 24 gitlark rows)
+SNIP="$T/snip.sh"; python3 - "$RO" "$SNIP" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = s.index("_ovn_ts_wa=$(["); b = s.index("ts_fixup_shadow.log\" 2>/dev/null", a)
+open(sys.argv[2], "w").write(s[a:s.index("\n", b) + 1])
+PY
+mkdir -p "$T/fx/state"
+fx_run(){ ( SCRIPT_DIR="$T/fx"; repo=/x/gitlark; id=ongoing-gitlark; _ovn_ts_add=1; _ovn_ts_errs="e"; TSC_OUT="$1"; source "$SNIP" ) 2>/dev/null; tail -1 "$T/fx/state/ts_fixup_shadow.log" 2>/dev/null; }
+rm -f "$T/fx/state/ts_fixup_shadow.log"
+ok "shadow row: TS2307-only -> would-attempt=no with the [only-TS2307] tag" "$(fx_run "TSC-RATCHET-REGRESSION x (this commit added 1)
+a.ts(1,1): error TS2307: Cannot find module" | grep -q 'would-attempt=no errors=\[only-TS2307\]' && echo 1 || echo 0)"
+ok "shadow row: TS2322 (1 error) -> would-attempt=yes" "$(fx_run "TSC-RATCHET-REGRESSION x (this commit added 1)
+a.ts(1,1): error TS2322: bad" | grep -q 'would-attempt=yes' && echo 1 || echo 0)"
+# review 2026-12-03: ovn_tsc_gate.sh prints only the first 12 error lines of the whole type-check after `type errors B -> C`; an all-TS2307 sample with C > lines printed is NOT proof
+L2307="x.ts(2,30): error TS2307: Cannot find module \"../a\""
+TRUNC="TSC-RATCHET-REGRESSION r/web: type errors 14 -> 15 (this commit added 1; via: vue-tsc).
+$(for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "$L2307"; done)"
+COMPL="TSC-RATCHET-REGRESSION r/web: type errors 0 -> 2 (this commit added 2; via: vue-tsc).
+$L2307
+$L2307"
+ok "lib only2307: a TRUNCATED all-TS2307 sample (12 lines shown, 15 errors counted) is NOT excluded (a net-new TS2322 may sit past line 12)" "$(printf '%s\n' "$TRUNC" | ovn_ts_repair_only2307 && echo 0 || echo 1)"
+ok "lib only2307: a COMPLETE all-TS2307 view (2 shown, 2 counted) is excluded" "$(printf '%s\n' "$COMPL" | ovn_ts_repair_only2307 && echo 1 || echo 0)"
+ok "lib only2307: SYNTAX regression (TS1xxx lines) is never only-TS2307" "$(printf 'TSC-RATCHET-REGRESSION r/web: SYNTAX errors 0 -> 1 (TS1xxx).\na.ts(1,1): error TS1005: x expected\n' | ovn_ts_repair_only2307 && echo 0 || echo 1)"
+ok "lib only2307: vue-tsc pretty format with a localized message is still TS2307 (the code is language independent)" "$(printf 'src/a.ts:3:9 - error TS2307: Kann das Modul nicht finden\n' | ovn_ts_repair_only2307 && echo 1 || echo 0)"
+ok "lib only2307: a lower-case 'error ts2307' is not a tsc line, so it is not excluded" "$(printf 'x.ts(1,1): error ts2307: nope\n' | ovn_ts_repair_only2307 && echo 0 || echo 1)"
 unset OVN_TS_REPAIR
 
 # ---------------- mutants ----------------
@@ -191,6 +227,11 @@ PY
   mt T15-mode-off-ignored ro -- 's=s.replace("if [ \"$(ovn_ts_repair_mode)\" != off ]; then\n            _ovn_ts_mode","if true; then\n            _ovn_ts_mode",1)'
   mt T16-no-integrity-gate ro -- 's=s.replace("declare -F ovn_fixup_integrity_gate >/dev/null 2>&1 && ! ovn_fixup_integrity_gate tsrepair","false && ! ovn_fixup_integrity_gate tsrepair",1)'
   mt T17-dirty-tree-kept ro -- 's=s.replace("elif [ -n \"$(git status --porcelain --untracked-files=no 2>/dev/null)\" ]; then","elif false; then",1)'
+  mt T18-2307-exclude-ignored lib -- 's=s.replace("[ \"${OVN_TS_2307_EXCLUDE:-on}\" = off ] && return 1","return 1",1)'
+  mt T19-2307-not-in-repair-chain ro -- 's=s.replace("elif printf \x27%s\\n\x27 \"$TSC_OUT\" | ovn_ts_repair_only2307; then","elif false; then",1)'
+  mt T20-2307-not-in-shadow-row ro -- 's=s.replace("then _ovn_ts_wa=no;","then :;",1)'
+  mt T21-2307-all-vs-any lib -- 's=s.replace("if ($0 !~ /error TS2307:/) o++","if ($0 ~ /error TS2307:/) o++",1)'
+  mt T22-2307-truncated-sample-trusted lib -- 's=s.replace("(hn == 0 || n >= c)","1",1)'
   echo "  mutants: $nk of $nm killed${sv:+; SURVIVORS:$sv}"
 fi
 echo "q-ts-repair: $pass passed, $fail failed"

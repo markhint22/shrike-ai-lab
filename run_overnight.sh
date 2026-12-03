@@ -3576,7 +3576,10 @@ $(ovn_udiff_nudge_text)"
           if [ "${OVN_TS_FIXUP:-shadow}" != off ]; then
             _ovn_ts_add="$(printf '%s\n' "$TSC_OUT" | sed -nE 's/.*this commit added ([0-9]+).*/\1/p' | head -1)"
             _ovn_ts_errs="$(printf '%s\n' "$TSC_OUT" | grep -E 'error TS[0-9]' | head -2 | tr '\n' '|' | cut -c1-300)"
-            echo "$(date '+%F %T') $repo id=$id added=${_ovn_ts_add:-?} would-attempt=$([ -n "$_ovn_ts_add" ] && [ "$_ovn_ts_add" -le "${OVN_TS_FIXUP_MAX_ADDED:-3}" ] && echo yes || echo no) errors=${_ovn_ts_errs}" >> "$SCRIPT_DIR/state/ts_fixup_shadow.log" 2>/dev/null
+            _ovn_ts_wa=$([ -n "$_ovn_ts_add" ] && [ "$_ovn_ts_add" -le "${OVN_TS_FIXUP_MAX_ADDED:-3}" ] && echo yes || echo no)
+            # q-ts-recorder (2026-12-03): a revert whose every error is TS2307 (module not found: the test imports a file no step created) is NOT repairable by editing the test; the journal said yes for 24 of 24 such gitlark rows
+            if declare -F ovn_ts_repair_only2307 >/dev/null 2>&1 && printf '%s\n' "$TSC_OUT" | ovn_ts_repair_only2307; then _ovn_ts_wa=no; _ovn_ts_errs="[only-TS2307] ${_ovn_ts_errs}"; fi
+            echo "$(date '+%F %T') $repo id=$id added=${_ovn_ts_add:-?} would-attempt=${_ovn_ts_wa} errors=${_ovn_ts_errs}" >> "$SCRIPT_DIR/state/ts_fixup_shadow.log" 2>/dev/null
           fi
           # q-gate-diag (2026-12-01): ONE bounded repair attempt before the revert, only with OVN_TS_REPAIR=on (default off; =shadow journals the decision to state/ts_repair.log and calls nothing).
           # Targets: net-new error count <= OVN_TS_REPAIR_MAX_ADDED (3) and error lines that sit in files this commit touched; caps: 1 attempt per item per day, OVN_TS_REPAIR_TIMEOUT (240 s),
@@ -3591,6 +3594,8 @@ $(ovn_udiff_nudge_text)"
               ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" "$_ovn_ts_mode" "${_ovn_ts_dec#skip }" "${_ovn_ts_add:-?}"
             elif [ -z "$_ovn_ts_el" ]; then
               ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" "$_ovn_ts_mode" "no-target-in-touched-files" "${_ovn_ts_add:-?}"
+            elif printf '%s\n' "$TSC_OUT" | ovn_ts_repair_only2307; then
+              ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" "$_ovn_ts_mode" "only-ts2307-orphan-test" "${_ovn_ts_add:-?}"
             elif [ "$_ovn_ts_mode" = shadow ]; then
               ovn_ts_repair_journal "$SCRIPT_DIR/state" "$repo" "$id" shadow ok "${_ovn_ts_add:-?}" "timeout=${_ovn_ts_dec#ok } would-feed=$(printf '%s\n' "$_ovn_ts_el" | wc -l | tr -d ' ') error line(s)"
             else

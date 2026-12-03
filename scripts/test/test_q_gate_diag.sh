@@ -29,6 +29,7 @@ BIN="$T/bin"; mkdir -p "$BIN"
 mkstub(){ printf '#!/usr/bin/env bash\n%s\n' "$2" > "$BIN/$1"; chmod +x "$BIN/$1"; }
 mkstub curl 'exit 0'
 # review 2026-12-01 stub bodies (outside the per-scenario setup wipe): secrets in the output, hostile test ids (quotes, backslash, unicode, invalid UTF-8, NUL)
+FX="$HERE/fixtures_q_ts_recorder"; export FX
 mkdir -p "$T/pybodies"
 cat > "$T/pybodies/secret.sh" <<'EOS'
 echo "export GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwx1234"
@@ -52,6 +53,9 @@ mkstub npm 'case "$1 $2" in
   "run build") [ -f big_build.flag ] && { ulimit -f 100; exec head -c 1000000 /dev/zero; }; [ -f build_red.flag ] && { echo "src/a.ts(3,1): error TS2345: bad arg"; echo "npm ERR code 2"; exit 2; }; exit 0;;
 esac
 if [ "$1" = test ]; then
+  [ -f real_vitest.flag ] && { cat "$FX/vitest_stdout_real.txt"; exit 1; }
+  [ -f real_vitest_err.flag ] && { cat "$FX/vitest_stdout_fail2_real.txt"; cat "$FX/vitest_stderr_fail_real.txt" >&2; exit 1; }
+  [ -f real_cov.flag ] && { cat "$FX/vitest_cov_stdout_real.txt"; cat "$FX/vitest_cov_stderr_real.txt" >&2; exit 1; }
   [ -f test_red.flag ] && { printf " \033[31mFAIL\033[39m  src/a.test.ts > suite > case one\n FAIL  src/b.test.ts > other > case two\n FAIL  src/a.test.ts > suite > case one\n Test Files  2 failed\n"; exit 1; }
   exit 0
 fi
@@ -147,8 +151,27 @@ sc_web(){
   setup; mk app web; flagfile app test_red.flag web; run "$T/repos/app"
   ok "vitest red: step, ANSI-stripped de-duplicated FAIL ids, subdir in context? (ids only), nothing merged" "$([ "$(jqe .step)" = "vitest (npm test)" ] && [ "$(jqe '.failing_ids|join("|")')" = "src/a.test.ts > suite > case one|src/b.test.ts > other > case two" ] && [ "$(merged app develop)" = 0 ] && echo 1 || echo 0)"
   ok "vitest red: the npm test stdout still reaches the log (unchanged streaming)" "$([ "$(has $OUT 'Test Files  2 failed')" = 1 ] && echo 1 || echo 0)"
+  OVN_GATE_EXTRACT=off; export OVN_GATE_EXTRACT   # the old shell patterns are the fallback and must keep working on vitest FAIL rows
+  setup; mk app web; flagfile app test_red.flag web; run "$T/repos/app"
+  ok "vitest red with the extractor off: the old FAIL-row patterns still give the de-duplicated ids" "$([ "$(jqe '.failing_ids|join("|")')" = "src/a.test.ts > suite > case one|src/b.test.ts > other > case two" ] && echo 1 || echo 0)"
+  unset OVN_GATE_EXTRACT
   setup; mk app web; flagfile app build_red.flag web; run "$T/repos/app"
   ok "npm build red: step 'npm build', exit code 2 from the build, compiler line in the tail" "$([ "$(jqe .step)" = "npm build" ] && [ "$(jqe .exit_code)" = 2 ] && [ "$(jqb '.tail|map(select(test("TS2345")))|length>0')" = 1 ] && echo 1 || echo 0)"
+}
+sc_vitestreal(){   # q-ts-recorder: REAL vitest 1.6.1 output (the 12-02 iptv_apps gate log; stderr captured separately by the gate)
+  setup; mk app web; flagfile app real_vitest.flag web; run "$T/repos/app"
+  ok "vitest real stdout (12-02 iptv_apps log): ids hold the failing test, first_error is the assertion message, not empty" "$([ "$(jqe .step)" = "vitest (npm test)" ] && [ "$(jqe '.failing_ids|length')" = 1 ] && [ "$(jqe '.failing_ids[0]|test("strayLocaleFiles.test.ts > i18n directory hygiene > has no files")')" = true ] && [ "$(jqe '.first_error|test("documentLanguage.ts")')" = true ] && echo 1 || echo 0)"
+  ok "vitest real stdout: the log line keeps ids=[1] and names the id (top=)" "$(grep -q 'gate-fail step="vitest (npm test)" ids=\[1\] top="src/i18n/__tests__/strayLocaleFiles.test.ts > ' "$OUT" && echo 1 || echo 0)"
+  setup; mk app web; flagfile app real_vitest_err.flag web; run "$T/repos/app"
+  [ -n "${QGD_DEBUG:-}" ] && rec1 >&2
+  ok "vitest stderr summary reaches the record: FAIL ids + the file-level load failure, first_error from stderr/stdout" "$([ "$(jqe '.failing_ids|map(select(.=="src/b.test.ts"))|length')" = 1 ] && [ "$(jqe '.failing_ids|map(select(.=="src/a.test.ts > suite > slow"))|length')" = 1 ] && [ "$(jqe '.first_error|length>0')" = true ] && echo 1 || echo 0)"
+  ok "vitest stderr is NOT streamed into the gate log (unchanged log content)" "$([ "$(has $OUT 'Failed Tests 2')" = 0 ] && [ "$(has $OUT 'Test Files')" = 1 ] && echo 1 || echo 0)"
+  setup; mk app web; flagfile app real_cov.flag web; run "$T/repos/app"
+  ok "coverage threshold failure (stderr ERROR line): id coverage:functions 50%<100%, first_error is the ERROR line" "$([ "$(jqe '.failing_ids[0]')" = "coverage:functions 50%<100%" ] && [ "$(jqe '.first_error|test("does not meet global threshold")')" = true ] && echo 1 || echo 0)"
+  OVN_GATE_EXTRACT=off; export OVN_GATE_EXTRACT
+  setup; mk app web; flagfile app real_vitest.flag web; run "$T/repos/app"
+  ok "OVN_GATE_EXTRACT=off restores the old (empty) result" "$([ "$(jqe '.failing_ids|length')" = 0 ] && echo 1 || echo 0)"
+  unset OVN_GATE_EXTRACT
 }
 sc_gradle(){
   setup; mk app gradle; flagfile app gradle_red.flag; run "$T/repos/app"
@@ -304,7 +327,7 @@ sc_reportbad(){
   ok "red report: type-malformed records (ts_local a number, step a list, ids not strings) are skipped, not fatal, and the good record is still used" "$([ "$rcb" = 0 ] && [ "$(has $T/rpt_b.txt 'cause (gate_fail_detail')" = 1 ] && [ "$(has $T/rpt_b.txt Traceback)" = 0 ] && echo 1 || echo 0)"
 }
 # ============================ run ============================
-ALL="pytest green migration web gradle shell docker nowrite rotate report dockerctx capture flake redact hostile sinkfull reportbad"
+ALL="pytest green migration web vitestreal gradle shell docker nowrite rotate report dockerctx capture flake redact hostile sinkfull reportbad"
 for s in $ALL; do want "$s" && "sc_$s"; done
 
 # ============================ mutation driver ============================
@@ -361,6 +384,13 @@ if [ "${QGD_MUTANTS:-0}" = 1 ]; then
   mut R04-first-unredacted redact -- 's=s.replace("r_first=\"$(printf \x27%s\x27 \"${_GATE_REC_FIRST:-}\" | hyg_rec_redact)\"","r_first=\"${_GATE_REC_FIRST:-}\"",1)'
   mut R05-docker-plain-redirect sinkfull -- 's=s.replace("-f \"$_df_arg\" . ) 2>&1 | hyg_rec_sink \"$_do\"; rc=${PIPESTATUS[0]}","-f \"$_df_arg\" . ) >\"$_do\" 2>&1; rc=$?",1)'
   mut R06-npm-plain-redirect sinkfull -- 's=s.replace("npm run build ) 2>&1 | hyg_rec_sink \"$_no\"; rc=${PIPESTATUS[0]}","npm run build ) >\"$_no\" 2>&1; rc=$?",1)'
+  # q-ts-recorder 2026-12-03
+  mut T01-no-extractor-fallback vitestreal -- 's=s.replace("then _GATE_REC_IDS=\"$_xi\"; fi","then :; fi",1)'
+  mut T02-first-not-filled vitestreal -- 's=s.replace("[ -n \"$_GATE_REC_FIRST\" ] || { _GATE_REC_FIRST=\"$_xf\"; _GATE_REC_FIRST_FB=\"$_xfb\"; }","true",1)'
+  mut T03-stderr-dropped vitestreal -- 's=s.replace("2>\"$_ne\" ) | tee","2>/dev/null ) | tee",1)'
+  mut T04-stderr-into-log vitestreal -- 's=s.replace("2>\"$_ne\" ) | tee","2>&1 ) | tee",1)'
+  mut T05-no-top-ids vitestreal -- 's=s.replace("${_gt:+ top=\\\"$_gt\\\"}","",1)'
+  mut T06-extract-switch-ignored vitestreal -- 's=s.replace("if [ \"${OVN_GATE_EXTRACT:-on}\" != off ] &&","if true &&",1)'
   # item 2 (11-30 docker context fix)
   mut D01-always-own-dir dockerctx -- 's=s.replace("then _dctx=\"$dir\"; _df_arg=\"$rel\"; fi","then :; fi",1)'
   mut D02-always-root-ctx dockerctx -- 's=s.replace("_dctx=\"$ddir\"; _df_arg=\"$(basename \"$df\")\"","_dctx=\"$dir\"; _df_arg=\"$rel\"",1)'

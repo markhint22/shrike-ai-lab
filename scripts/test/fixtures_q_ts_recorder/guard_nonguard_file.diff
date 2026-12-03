@@ -1,0 +1,8 @@
+diff --git a/web/src/views/__tests__/Foo.test.ts b/web/src/views/__tests__/Foo.test.ts
+index 1..2 100644
+--- a/web/src/views/__tests__/Foo.test.ts
++++ b/web/src/views/__tests__/Foo.test.ts
+@@ -7,3 +7,3 @@ import es from '../locales/es'
+-const ALLOWED = new Set(['a'])
++const ALLOWED = new Set(['a', 'b'])
+ 

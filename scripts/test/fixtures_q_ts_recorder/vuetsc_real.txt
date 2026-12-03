@@ -1,0 +1,5 @@
+TSC-RATCHET-REGRESSION iptv_apps/./iptv-web: type errors 0 -> 1 (this commit added 1; via: npx --no-install vue-tsc --noEmit).
+src/utils/__tests__/pageToc.test.ts(2,42): error TS2307: Cannot find module '../pageToc' or its corresponding type declarations.
+src/stores/downloads.ts(40,75): error TS2339: Property 'is_dvr' does not exist on type 'Download'.
+src/stores/__tests__/downloads.test.ts(23,3): error TS2741: Property 'is_dvr' is missing in type '{ id: number; stream_id: number; }' but required in type 'Download'.
+src/stores/downloads.ts(40,75): error TS2339: Property 'is_dvr' does not exist on type 'Download'.

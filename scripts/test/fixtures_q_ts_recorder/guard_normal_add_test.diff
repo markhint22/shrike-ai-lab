@@ -1,0 +1,11 @@
+diff --git a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+index 3363e6a0..0b32dbd9 100644
+--- a/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
++++ b/iptv-web/src/i18n/__tests__/strayLocaleFiles.test.ts
+@@ -30,2 +30,6 @@ describe('i18n directory hygiene', () => {
+   })
++  it('has no empty locale files', () => {
++    const ALLOWED_EMPTY = ['x']
++    expect(readdirSync(I18N_DIR).length).toBeGreaterThan(0)
++  })
+ })

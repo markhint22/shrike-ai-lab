@@ -1,0 +1,4 @@
+npm WARN deprecated foo@1.0.0: no longer supported
+(node:123) ExperimentalWarning: something
+
+Segmentation fault: 11
