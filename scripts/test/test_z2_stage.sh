@@ -128,4 +128,11 @@ osr_new; osr_venv backend; osr_progress "- [ ] $ITEM_PY"; osr_plan default "$PLA
 OVN_STAGE_EMPTY_WHOLE=on OVN_STAGE_REDECOMP=0 osr_run "$OSR_REPO"
 t "H1 a clean pass uses udiff+architect and never logs whole_retry" bash -c "grep -qx udiff '$T/scn/aider.args.1' && grep -qx -- --architect '$T/scn/aider.args.1' && ! grep -q 'whole' '$T/out.txt'"
 osr_cleanup
+echo "== G-guard (Qwen4 trial 2026-12-04): ON, but a step file already exists in HEAD -> the guard keeps udiff + architect (whole would rewrite existing content)"
+ef_setup; osr_tracked backend/app/foo.py "def foo():\n    return 0\n"; OVN_STAGE_EMPTY_WHOLE=on OVN_STAGE_REDECOMP=0 osr_run "$OSR_REPO"
+t "GG1 guard line names the existing file" G "whole-retry guard - step file backend/app/foo.py already exists in HEAD"
+t "GG2 attempt 2 still udiff + architect, never whole" bash -c "grep -qx udiff '$T/scn/aider.args.2' && grep -qx -- --architect '$T/scn/aider.args.2' && ! grep -qx whole '$T/scn/aider.args.2'"
+t "GG3 journal: would_whole_retry (shadow)" J '"event":"would_whole_retry"'
+t "GG4 never logs the live whole-retry line" NG "the retry uses aider --edit-format whole"
+osr_cleanup
 osr_summary

@@ -1074,10 +1074,21 @@ stage_timeout_track(){   # $1=step files $2=step idx -> sets STAGE_TO_DECISION =
 # OVN_STAGE_EMPTY_WHOLE=off|shadow|on (default SHADOW): after an `empty-file` failure (the model left the declared new file at 0 bytes - always in att1+att2 pairs: 25 attempts / 50 min in 24h) the retry
 # is run with aider's WHOLE-file edit format and no architect turn (the architect/udiff pair is what produced the empty file twice); SHADOW only logs `would_whole_retry` and keeps udiff + architect.
 STAGE_EW_DECISION=""
-stage_emptyfile_whole(){   # $1=step idx $2=declared empty files -> sets STAGE_EW_DECISION = off|shadow|whole
+stage_emptyfile_whole(){   # $1=step idx $2=declared empty files $3=ALL step files (optional) -> sets STAGE_EW_DECISION = off|shadow|whole
   local mode="${OVN_STAGE_EMPTY_WHOLE:-shadow}"   # default SHADOW (Z8b flip to on reverted in review, see the measurement note above)
   STAGE_EW_DECISION=off
   case "$mode" in off|OFF|0) return 0;; on|ON|1) mode=on;; *) mode=shadow;; esac
+  # 2026-12-04 (Qwen4 trial) Z8b guard: the whole format applies to EVERY --file of the step, so only go whole when every step file is NEW (absent from HEAD).
+  # Then there is no existing content to rewrite / shrink and no CRLF to normalise. A step that also names an existing file keeps udiff + architect (logged).
+  if [ "$mode" = on ]; then
+    local _f
+    for _f in ${3:-$2}; do
+      [ -n "$_f" ] || continue
+      if git -C "${wt:-.}" cat-file -e "HEAD:$_f" 2>/dev/null; then
+        mode=shadow; say "  step $1 empty-file: whole-retry guard - step file $_f already exists in HEAD, keeping udiff + architect"; break
+      fi
+    done
+  fi
   if [ "$mode" = on ]; then STAGE_EW_DECISION=whole; say "  step $1 empty-file: the retry uses aider --edit-format whole (no architect turn) for ${2}"
   else STAGE_EW_DECISION=shadow; say "  step $1 empty-file (shadow): would retry with --edit-format whole instead of udiff+architect for ${2}"; fi
   jlog "$(jq -nc --arg r "$RUNID" --argjson i "$1" --arg m "$mode" --arg f "$2" --arg e "$([ "$mode" = on ] && echo whole_retry || echo would_whole_retry)" '{run:$r,step:$i,event:$e,mode:$m,files:$f}')"
@@ -1425,7 +1436,7 @@ Make the minimal change to the named .gd file(s), valid Godot 4 that parses clea
         fa="empty-file"; rc=1
         excerpt="declared file is empty - write the full content: ${STAGE_EF_DECLARED}"
         _fb_next=$'\n\n'"YOUR PREVIOUS ATTEMPT FAILED: you left ${STAGE_EF_DECLARED} EMPTY (0 bytes). Write the COMPLETE content of that file this time (every import, function and test), not just its name."
-        stage_emptyfile_whole "$idx" "$STAGE_EF_DECLARED"; [ "$STAGE_EW_DECISION" = whole ] && _efmt=whole
+        stage_emptyfile_whole "$idx" "$STAGE_EF_DECLARED" "$files"; [ "$STAGE_EW_DECISION" = whole ] && _efmt=whole
       else fa="no-edit"; rc=1; fi
     elif [ "$_bg_on" = 1 ] && _bgdup="$(ovn_hto 60 bg_dupes python3 "$_bg_py" dupes --wt "$wt" 2>/dev/null)" && [ -n "$_bgdup" ]; then
       # 2026-10-03 (A8): a NEW .kt file re-declaring a type that already exists (GroupedCategories.kt vs CategoryModels.kt, DiscoverModels.kt vs ChickadeeApi.kt)
